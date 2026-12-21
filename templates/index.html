@@ -1,1 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Self-Built Software | CFB Hub</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <nav>
+    <strong>Self-Built Software — CFB</strong>
+    <div>
+      <a href="/">Home</a>
+      {% if user %}
+        <span style="margin-left:16px; color:#94a3b8;">{{ user.site_email }}</span>
+        <form action="/logout" method="post" style="display:inline;">
+          <button type="submit" class="nav-btn">Sign Out</button>
+        </form>
+      {% else %}
+        <a href="/login">Sign In</a>
+        <a href="/signup">Sign Up</a>
+      {% endif %}
+    </div>
+  </nav>
 
+  <div class="container">
+    {% if user %}
+      <h1>Welcome, {{ user.username }}!</h1>
+      <p>Your site account is <strong>{{ user.site_email }}</strong>.</p>
+      <p class="hint">Pick'em slate, stats, and AI matchup tools coming next.</p>
+    {% else %}
+      <h1>College Football Hub</h1>
+      <p>Create an account with zero personal emails required — we generate your <strong>@selfbuiltsoftware.com</strong> sign-in handle automatically.</p>
+      <p><a href="/signup" style="color:#38bdf8;">Create an account →</a></p>
+    {% endif %}
+  </div>
+</body>
+</html>
