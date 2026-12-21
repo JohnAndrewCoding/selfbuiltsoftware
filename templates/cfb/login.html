@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Sign In | Self-Built Software</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <nav>
+    <strong>Self-Built Software — CFB</strong>
+    <div>
+      <a href="/">Home</a>
+      <a href="/signup">Sign Up</a>
+    </div>
+  </nav>
+
+  <div class="container">
+    <h1>Sign In</h1>
+    {% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+    <form method="post" action="/login">
+      <label for="site_email">Site Email (or Username)</label>
+      <input id="site_email" name="site_email" required placeholder="username@{{ domain }}">
+
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required>
+
+      <button type="submit">Sign In</button>
+    </form>
+  </div>
+</body>
+</html>
