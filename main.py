@@ -4,12 +4,11 @@ from contextlib import asynccontextmanager
 
 import bcrypt
 import psycopg2
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from fastapi import HTTPException, Request
 
 # ---------------------------------------------------------
 # 1. CONFIGURATION (Reads secrets from Render Environment)
@@ -23,9 +22,10 @@ serializer = URLSafeTimedSerializer(SESSION_SECRET)
 
 
 def is_cfb_host(request: Request) -> bool:
-    """Return True if the visitor is on cfb.selfbuiltsoftware.com."""
-    host = request.headers.get("host", "").split(":")[0].lower()
-    return host.startswith("cfb.")
+  """Return True if the visitor is on cfb.selfbuiltsoftware.com."""
+  host = request.headers.get("host", "").split(":")[0].lower()
+  return host.startswith("cfb.")
+
 
 def get_db():
   """Open a fresh connection to Supabase PostgreSQL."""
@@ -84,18 +84,26 @@ def get_current_user(request: Request):
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
   user = get_current_user(request)
+  if is_cfb_host(request):
+    return templates.TemplateResponse(
+        request=request,
+        name="cfb/index.html",
+        context={"user": user},
+    )
   return templates.TemplateResponse(
       request=request,
-      name="index.html",
+      name="portfolio.html",
       context={"user": user},
   )
 
 
 @app.get("/signup", response_class=HTMLResponse)
 def signup_page(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
   return templates.TemplateResponse(
       request=request,
-      name="signup.html",
+      name="cfb/signup.html",
       context={"error": None, "domain": DOMAIN},
   )
 
@@ -106,13 +114,16 @@ def signup_submit(
     username: str = Form(...),
     password: str = Form(...),
 ):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+
   clean_user = username.strip().lower()
 
   # Basic validation: letters, numbers, underscores only
   if not re.match(r"^[a-z0-9_]{3,20}$", clean_user):
     return templates.TemplateResponse(
         request=request,
-        name="signup.html",
+        name="cfb/signup.html",
         context={
             "error": (
                 "Username must be 3–20 characters (letters, numbers, or _)."
@@ -125,7 +136,7 @@ def signup_submit(
   if len(password) < 8:
     return templates.TemplateResponse(
         request=request,
-        name="signup.html",
+        name="cfb/signup.html",
         context={
             "error": "Password must be at least 8 characters.",
             "domain": DOMAIN,
@@ -155,7 +166,7 @@ def signup_submit(
   except psycopg2.errors.UniqueViolation:
     return templates.TemplateResponse(
         request=request,
-        name="signup.html",
+        name="cfb/signup.html",
         context={
             "error": f"{site_email} is already taken. Try another username.",
             "domain": DOMAIN,
@@ -179,9 +190,11 @@ def signup_submit(
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
   return templates.TemplateResponse(
       request=request,
-      name="login.html",
+      name="cfb/login.html",
       context={"error": None, "domain": DOMAIN},
   )
 
@@ -192,6 +205,9 @@ def login_submit(
     site_email: str = Form(...),
     password: str = Form(...),
 ):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+
   clean_email = site_email.strip().lower()
 
   # Allow users to type either "alex" or "alex@selfbuiltsoftware.com"
@@ -212,7 +228,7 @@ def login_submit(
   ):
     return templates.TemplateResponse(
         request=request,
-        name="login.html",
+        name="cfb/login.html",
         context={"error": "Invalid login email or password.", "domain": DOMAIN},
         status_code=401,
     )
