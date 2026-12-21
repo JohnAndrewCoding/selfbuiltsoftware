@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from fastapi import HTTPException, Request
 
 # ---------------------------------------------------------
 # 1. CONFIGURATION (Reads secrets from Render Environment)
@@ -20,6 +21,11 @@ SESSION_COOKIE = "sbs_session"
 
 serializer = URLSafeTimedSerializer(SESSION_SECRET)
 
+
+def is_cfb_host(request: Request) -> bool:
+    """Return True if the visitor is on cfb.selfbuiltsoftware.com."""
+    host = request.headers.get("host", "").split(":")[0].lower()
+    return host.startswith("cfb.")
 
 def get_db():
   """Open a fresh connection to Supabase PostgreSQL."""
