@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin: Manage Bowl Picks</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <style>
+    .admin-picks-wrap {
+      max-width: 1200px;
+      margin: 32px auto;
+      padding: 0 18px 60px;
+    }
+    .admin-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .admin-header h1 { margin: 0; }
+    .admin-header p { margin: 4px 0 0; color: #94a3b8; font-size: 0.9rem; }
+    .table-wrap {
+      overflow-x: auto;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+    }
+    table.picks-table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 720px;
+    }
+    .picks-table th,
+    .picks-table td {
+      padding: 12px 14px;
+      border-bottom: 1px solid #334155;
+      text-align: left;
+      font-size: 0.88rem;
+      vertical-align: middle;
+    }
+    .picks-table th {
+      background: #0f172a;
+      color: #38bdf8;
+      font-weight: 700;
+      position: sticky;
+      top: 0;
+    }
+    .game-cell-title {
+      font-weight: 700;
+      color: #f8fafc;
+      display: block;
+    }
+    .game-cell-sub {
+      font-size: 0.76rem;
+      color: #94a3b8;
+    }
+    .lock-pill {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      font-size: 0.65rem;
+      font-weight: 700;
+      border-radius: 999px;
+      background: #7f1d1d;
+      color: #fecaca;
+      text-transform: uppercase;
+    }
+    select.pick-select {
+      width: 100%;
+      min-width: 105px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    select.pick-select.saved-flash {
+      border-color: #22c55e;
+      background: rgba(20, 83, 45, 0.45);
+    }
+    select.pick-select.error-flash {
+      border-color: #ef4444;
+    }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #064e3b;
+      color: #a7f3d0;
+      border: 1px solid #10b981;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <nav>
+    <div>Self-Built Software — Admin</div>
+    <div>
+      <a href="/">Home</a>
+      <a href="/bowl-games">Pick Bowl Games</a>
+      <a href="/admin">Admin Users</a>
+      <a href="/admin/bowl-picks" class="picks-btn">Manage Picks</a>
+    </div>
+  </nav>
+
+  <main class="admin-picks-wrap">
+    <div class="admin-header">
+      <div>
+        <h1>Manage Bowl Picks</h1>
+        <p>Changes save instantly and override kickoff locks.</p>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="picks-table">
+        <thead>
+          <tr>
+            <th>Game / Matchup</th>
+            {% for u in users %}
+              <th>{{ u.username }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for g in games %}
+            <tr>
+              <td>
+                <span class="game-cell-title">
+                  {{ g.away.abbr }} vs {{ g.home.abbr }}
+                  {% if g.locked %}<span class="lock-pill">Locked</span>{% endif %}
+                </span>
+                <span class="game-cell-sub">
+                  {{ g.bowl_name }} &bull; {{ g.time_label }}
+                </span>
+              </td>
+              {% for u in users %}
+                {% set current_pick = g.picks_by_user.get(u.id, "") %}
+                <td>
+                  <select
+                    class="pick-select"
+                    data-user-id="{{ u.id }}"
+                    data-game-id="{{ g.espn_game_id }}"
+                  >
+                    <option value="" {% if current_pick == "" %}selected{% endif %}>— None —</option>
+                    <option value="{{ g.away.abbr }}" {% if current_pick == g.away.abbr %}selected{% endif %}>
+                      {{ g.away.abbr }}
+                    </option>
+                    <option value="{{ g.home.abbr }}" {% if current_pick == g.home.abbr %}selected{% endif %}>
+                      {{ g.home.abbr }}
+                    </option>
+                  </select>
+                </td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <div id="toast" class="toast">Pick updated</div>
+
+  <script>
+    const toast = document.getElementById("toast");
+    let toastTimer;
+
+    function showToast(msg) {
+      toast.textContent = msg;
+      toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove("show"), 1800);
+    }
+
+    document.querySelectorAll(".pick-select").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        const userId = sel.dataset.userId;
+        const gameId = sel.dataset.gameId;
+        const chosenTeam = sel.value;
+
+        sel.classList.remove("saved-flash", "error-flash");
+
+        try {
+          const resp = await fetch("/admin/bowl-picks/update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              user_id: Number(userId),
+              espn_game_id: gameId,
+              chosen_team: chosenTeam,
+            }),
+          });
+          const data = await resp.json();
+
+          if (!resp.ok) {
+            sel.classList.add("error-flash");
+            showToast(data.error || "Update failed");
+            return;
+          }
+
+          sel.classList.add("saved-flash");
+          showToast(chosenTeam ? `Saved: ${chosenTeam}` : "Pick cleared");
+          setTimeout(() => sel.classList.remove("saved-flash"), 900);
+        } catch (err) {
+          sel.classList.add("error-flash");
+          showToast("Network error");
+        }
+      });
+    });
+  </script>
+</body>
+</html>
