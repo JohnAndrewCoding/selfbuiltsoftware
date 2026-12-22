@@ -571,5 +571,219 @@ def change_username(
         max_age=604800,
     )
     return response
+EASTERN_TZ = ZoneInfo("America/New_York")
+ESPN_BOWL_URL = (
+    "https://site.api.espn.com/apis/site/v2/sports/football/college-football/"
+    "scoreboard?seasontype=3&dates=20261222-20270131&limit=100"
+)
 
+_bowl_cache: dict = {"timestamp": 0.0, "games": []}
+BOWL_CACHE_TTL = 120  # 2 minutes
+
+
+def fetch_bowl_games() -> list[dict]:
+  """Fetch 2026-27 bowl games from today onward, cached for 2 minutes."""
+  now_ts = time.time()
+  if _bowl_cache["games"] and (now_ts - _bowl_cache["timestamp"] < BOWL_CACHE_TTL):
+    return _bowl_cache["games"]
+
+  req = urllib.request.Request(
+      ESPN_BOWL_URL,
+      headers={"User-Agent": "Mozilla/5.0"},
+  )
+  with urllib.request.urlopen(req, timeout=10) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+
+  now_utc = datetime.now(timezone.utc)
+  today_et = now_utc.astimezone(EASTERN_TZ).date()
+
+  games = []
+  for event in data.get("events", []):
+    comp = event.get("competitions", [{}])[0]
+    raw_date = event.get("date")
+    if not raw_date:
+      continue
+
+    kickoff_utc = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+    kickoff_et = kickoff_utc.astimezone(EASTERN_TZ)
+
+    # Only include games scheduled from today onward
+    if kickoff_et.date() < today_et:
+      continue
+
+    competitors = comp.get("competitors", [])
+    if len(competitors) < 2:
+      continue
+
+    away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[0])
+    home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[1])
+
+    def parse_team(c):
+      t = c.get("team", {})
+      curated_rank = c.get("curatedRank", {}).get("current")
+      rank = curated_rank if isinstance(curated_rank, int) and 1 <= curated_rank <= 25 else None
+      records = c.get("records", [])
+      record = records[0].get("summary", "") if records else ""
+      return {
+          "abbr": t.get("abbreviation", "").upper(),
+          "name": t.get("shortDisplayName") or t.get("displayName", ""),
+          "logo": t.get("logo", ""),
+          "color": f"#{t['color']}" if t.get("color") else "#334155",
+          "score": c.get("score"),
+          "rank": rank,
+          "record": record,
+          "winner": c.get("winner", False),
+      }
+
+    notes = comp.get("notes", [])
+    bowl_name = notes[0].get("headline", "") if notes else event.get("name", "")
+    broadcasts = comp.get("broadcasts", [])
+    tv = broadcasts[0].get("names", [""])[0] if broadcasts and broadcasts[0].get("names") else ""
+    venue = comp.get("venue", {}).get("fullName", "")
+    status_type = comp.get("status", {}).get("type", {})
+
+    games.append({
+        "espn_game_id": str(event["id"]),
+        "bowl_name": bowl_name,
+        "kickoff_utc": kickoff_utc.isoformat(),
+        "day_key": kickoff_et.strftime("%Y-%m-%d"),
+        "day_label": kickoff_et.strftime("%A, %B %-d, %Y"),
+        "time_label": kickoff_et.strftime("%-I:%M %p ET"),
+        "tv": tv,
+        "venue": venue,
+        "completed": status_type.get("completed", False),
+        "status_detail": status_type.get("shortDetail", ""),
+        "away": parse_team(away),
+        "home": parse_team(home),
+    })
+
+  games.sort(key=lambda g: g["kickoff_utc"])
+  _bowl_cache["timestamp"] = now_ts
+  _bowl_cache["games"] = games
+  return games
+
+
+def get_user_id(username: str) -> int | None:
+  conn = get_db_conn()
+  try:
+    with conn.cursor() as cur:
+      cur.execute("SELECT id FROM users WHERE username = %s", (username,))
+      row = cur.fetchone()
+      return row[0] if row else None
+  finally:
+    release_db_conn(conn)
+
+
+@app.get("/bowl-games", response_class=HTMLResponse)
+def bowl_games_page(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = get_current_user(request)
+  if not user:
+    return RedirectResponse(url="/login", status_code=303)
+
+  user_id = get_user_id(user["username"])
+  if not user_id:
+    return RedirectResponse(url="/login", status_code=303)
+
+  games = fetch_bowl_games()
+  now_utc = datetime.now(timezone.utc)
+
+  # Load this user's saved bowl picks
+  user_picks = {}
+  conn = get_db_conn()
+  try:
+    with conn.cursor() as cur:
+      cur.execute(
+          "SELECT espn_game_id, chosen_team FROM bowl_picks WHERE user_id = %s",
+          (user_id,),
+      )
+      for gid, team in cur.fetchall():
+        user_picks[gid] = team
+  finally:
+    release_db_conn(conn)
+
+  # Group games by day in kickoff order and mark locked status
+  grouped_days = defaultdict(lambda: {"day_label": "", "games": []})
+  for g in games:
+    kickoff = datetime.fromisoformat(g["kickoff_utc"])
+    game_view = dict(g)
+    game_view["locked"] = now_utc >= kickoff or g["completed"]
+    game_view["picked"] = user_picks.get(g["espn_game_id"])
+    grouped_days[g["day_key"]]["day_label"] = g["day_label"]
+    grouped_days[g["day_key"]]["games"].append(game_view)
+
+  days = [grouped_days[k] for k in sorted(grouped_days.keys())]
+
+  return templates.TemplateResponse(
+      request=request,
+      name="cfb/bowl_games.html",
+      context={
+          "user": user,
+          "is_admin": is_admin(user),
+          "days": days,
+          "total_games": len(games),
+          "total_picked": len(user_picks),
+      },
+  )
+
+
+@app.post("/api/bowl-picks")
+async def save_bowl_pick(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = get_current_user(request)
+  if not user:
+    return JSONResponse({"error": "Please log in to save picks."}, status_code=401)
+
+  payload = await request.json()
+  game_id = str(payload.get("espn_game_id", "")).strip()
+  chosen_team = str(payload.get("chosen_team", "")).strip().upper()
+
+  if not game_id or not chosen_team:
+    return JSONResponse({"error": "Invalid pick data."}, status_code=400)
+
+  # Find game in live/cached schedule and enforce server-side kickoff lock
+  games = fetch_bowl_games()
+  game = next((g for g in games if g["espn_game_id"] == game_id), None)
+  if not game:
+    return JSONResponse({"error": "Game not found."}, status_code=404)
+
+  valid_teams = {game["away"]["abbr"], game["home"]["abbr"]}
+  if chosen_team not in valid_teams:
+    return JSONResponse({"error": "Invalid team for this matchup."}, status_code=400)
+
+  kickoff_utc = datetime.fromisoformat(game["kickoff_utc"])
+  if datetime.now(timezone.utc) >= kickoff_utc or game["completed"]:
+    return JSONResponse(
+        {"error": "This game has already kicked off and is locked."},
+        status_code=403,
+    )
+
+  user_id = get_user_id(user["username"])
+  if not user_id:
+    return JSONResponse({"error": "User not found."}, status_code=401)
+
+  conn = get_db_conn()
+  try:
+    with conn:
+      with conn.cursor() as cur:
+        cur.execute(
+            """
+                    INSERT INTO bowl_picks (user_id, espn_game_id, chosen_team, updated_at)
+                    VALUES (%s, %s, %s, NOW())
+                    ON CONFLICT (user_id, espn_game_id)
+                    DO UPDATE SET chosen_team = EXCLUDED.chosen_team,
+                                  updated_at = NOW()
+                    """,
+            (user_id, game_id, chosen_team),
+        )
+  finally:
+    release_db_conn(conn)
+
+  return JSONResponse({
+      "ok": True,
+      "espn_game_id": game_id,
+      "chosen_team": chosen_team,
+  })
 
