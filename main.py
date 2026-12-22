@@ -991,3 +991,95 @@ def logout():
   response = RedirectResponse(url="/", status_code=303)
   response.delete_cookie(SESSION_COOKIE)
   return response
+@app.get("/admin/bowl-picks", response_class=HTMLResponse)
+def admin_bowl_picks_page(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = require_admin(request)
+
+  games = fetch_bowl_games()
+
+  conn = get_db_conn()
+  try:
+    with conn.cursor() as cur:
+      cur.execute(
+          "SELECT id, username, site_email FROM users ORDER BY username ASC"
+      )
+      users = [{"id": r[0], "username": r[1], "site_email": r[2]} for r in cur.fetchall()]
+
+      cur.execute("SELECT user_id, espn_game_id, chosen_team FROM bowl_picks")
+      picks_map: dict[str, dict[int, str]] = defaultdict(dict)
+      for uid, gid, team in cur.fetchall():
+        picks_map[gid][uid] = team
+  finally:
+    release_db_conn(conn)
+
+  # Attach each game's picks by user_id
+  now_utc = datetime.now(timezone.utc)
+  admin_games = []
+  for g in games:
+    kickoff = datetime.fromisoformat(g["kickoff_utc"])
+    game_view = dict(g)
+    game_view["locked"] = now_utc >= kickoff or g["completed"]
+    game_view["picks_by_user"] = picks_map.get(g["espn_game_id"], {})
+    admin_games.append(game_view)
+
+  return templates.TemplateResponse(
+      request=request,
+      name="cfb/admin_bowl_picks.html",
+      context={
+          "user": user,
+          "users": users,
+          "games": admin_games,
+      },
+  )
+
+
+@app.post("/admin/bowl-picks/update")
+async def admin_update_bowl_pick(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  require_admin(request)
+
+  payload = await request.json()
+  try:
+    user_id = int(payload.get("user_id"))
+  except (TypeError, ValueError):
+    return JSONResponse({"error": "Invalid user_id."}, status_code=400)
+
+  game_id = str(payload.get("espn_game_id", "")).strip()
+  chosen_team = str(payload.get("chosen_team", "")).strip().upper()
+
+  if not game_id:
+    return JSONResponse({"error": "Missing game_id."}, status_code=400)
+
+  conn = get_db_conn()
+  try:
+    with conn:
+      with conn.cursor() as cur:
+        if chosen_team == "":
+          # Blank selection clears the pick
+          cur.execute(
+              "DELETE FROM bowl_picks WHERE user_id = %s AND espn_game_id = %s",
+              (user_id, game_id),
+          )
+        else:
+          cur.execute(
+              """
+              INSERT INTO bowl_picks (user_id, espn_game_id, chosen_team, updated_at)
+              VALUES (%s, %s, %s, NOW())
+              ON CONFLICT (user_id, espn_game_id)
+              DO UPDATE SET chosen_team = EXCLUDED.chosen_team,
+                            updated_at = NOW()
+              """,
+              (user_id, game_id, chosen_team),
+          )
+  finally:
+    release_db_conn(conn)
+
+  return JSONResponse({
+      "ok": True,
+      "user_id": user_id,
+      "espn_game_id": game_id,
+      "chosen_team": chosen_team,
+  })
