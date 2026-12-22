@@ -51,13 +51,18 @@
             >
               <div class="game-meta">
                 <span class="bowl-title">{{ g.bowl_name }}</span>
-                <span class="game-time">
-                  {% if g.locked %}
-                    <span class="lock-badge">Locked</span>
-                  {% else %}
-                    {{ g.time_label }}{% if g.tv %} &bull; {{ g.tv }}{% endif %}
+                <div class="meta-right">
+                  {% if g.spread %}
+                    <span class="spread-badge">{{ g.spread }}{% if g.over_under %} &bull; {{ g.over_under }}{% endif %}</span>
                   {% endif %}
-                </span>
+                  <span class="game-time">
+                    {% if g.locked %}
+                      <span class="lock-badge">Locked</span>
+                    {% else %}
+                      {{ g.time_label }}{% if g.tv %} &bull; {{ g.tv }}{% endif %}
+                    {% endif %}
+                  </span>
+                </div>
               </div>
 
               <div class="matchup-row">
@@ -75,6 +80,9 @@
                     <span class="team-name">
                       {% if g.away.rank %}<span class="rank">#{{ g.away.rank }}</span>{% endif %}
                       {{ g.away.name }}
+                      {% if g.favored_team == g.away.abbr %}
+                        <span class="fav-badge">FAV</span>
+                      {% endif %}
                     </span>
                     <span class="team-record">{{ g.away.record }}</span>
                   </span>
@@ -97,6 +105,9 @@
                     <span class="team-name">
                       {% if g.home.rank %}<span class="rank">#{{ g.home.rank }}</span>{% endif %}
                       {{ g.home.name }}
+                      {% if g.favored_team == g.home.abbr %}
+                        <span class="fav-badge">FAV</span>
+                      {% endif %}
                     </span>
                     <span class="team-record">{{ g.home.record }}</span>
                   </span>
