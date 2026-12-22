@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Account Settings</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <nav>
+    <div>Self-Built Software — CFB</div>
+    <div>
+      <a href="/">Home</a>
+      <a href="/2026-picks" class="picks-btn">2026 Picks</a>
+    </div>
+  </nav>
+
+  <div class="container">
+    <h1>Account Settings</h1>
+    <p class="hint">Current login: <strong>{{ user.site_email }}</strong></p>
+
+    {% if error %}
+      <div class="error">{{ error }}</div>
+    {% endif %}
+    {% if success %}
+      <div style="background:#064e3b; color:#a7f3d0; padding:10px; border-radius:6px; margin-bottom:12px;">
+        {{ success }}
+      </div>
+    {% endif %}
+
+    <form method="post" action="/account/username">
+      <label for="new_username">New Username</label>
+      <input
+        type="text"
+        id="new_username"
+        name="new_username"
+        placeholder="e.g. alex_cfb"
+        required
+      />
+      <p class="hint">Your login email will become <em>username@{{ domain }}</em>.</p>
+      <button type="submit">Update Username</button>
+    </form>
+  </div>
+</body>
+</html>
