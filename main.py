@@ -2,27 +2,22 @@ import csv
 import json
 import os
 import re
+import time
+import urllib.request
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import bcrypt
 import psycopg2
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from psycopg2.pool import ThreadedConnectionPool
-
-import json
-import time
-import urllib.request
-from collections import defaultdict
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
-
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 # ---------------------------------------------------------
 # 1. CONFIGURATION (Reads secrets from Render Environment)
@@ -39,6 +34,14 @@ SESSION_COOKIE = "sbs_session"
 DATA_DIR = Path("data")
 RESULTS_FILE = DATA_DIR / "results.json"
 ALLOWED_PLAYERS = {"CIGARETTIE", "T", "SAM", "BLAYNEYPOO", "DAVOS"}
+
+EASTERN_TZ = ZoneInfo("America/New_York")
+ESPN_BOWL_URL = (
+    "https://site.api.espn.com/apis/site/v2/sports/football/college-football/"
+    "scoreboard?seasontype=3&groups=80&limit=100"
+)
+_bowl_cache: dict = {"timestamp": 0.0, "games": []}
+BOWL_CACHE_TTL = 120  # 2 minutes
 
 serializer = URLSafeTimedSerializer(SESSION_SECRET)
 db_pool: ThreadedConnectionPool | None = None
@@ -77,19 +80,9 @@ def init_db():
                         username VARCHAR(32) UNIQUE NOT NULL,
                         site_email VARCHAR(120) UNIQUE NOT NULL,
                         password_hash TEXT NOT NULL,
-                        avatar_data TEXT,
-                        picks_player VARCHAR(32),
                         created_at TIMESTAMP DEFAULT NOW()
                     );
                 """)
-        cur.execute(
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT;"
-        )
-        cur.execute(
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS picks_player VARCHAR(32);"
-        )
-
-        # Normalized bowl picks table linked to users(id)
         cur.execute("""
                     CREATE TABLE IF NOT EXISTS bowl_picks (
                         id SERIAL PRIMARY KEY,
@@ -102,6 +95,7 @@ def init_db():
                 """)
   finally:
     release_db_conn(conn)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -142,6 +136,17 @@ def get_current_user(request: Request):
     return None
 
 
+def get_user_id(username: str) -> int | None:
+  conn = get_db_conn()
+  try:
+    with conn.cursor() as cur:
+      cur.execute("SELECT id FROM users WHERE username = %s", (username,))
+      row = cur.fetchone()
+      return row[0] if row else None
+  finally:
+    release_db_conn(conn)
+
+
 def is_admin(user: dict | None) -> bool:
   """Return True only if the logged-in user matches ADMIN_USERNAME."""
   if not user or not ADMIN_USERNAME:
@@ -153,7 +158,6 @@ def require_admin(request: Request) -> dict:
   """Block non-admins from accessing protected admin routes."""
   user = get_current_user(request)
   if not is_admin(user):
-    # Return 404 instead of 403 so visitors can't confirm the page exists
     raise HTTPException(status_code=404, detail="Not Found")
   return user
 
@@ -166,94 +170,194 @@ def load_game_results() -> dict[str, dict]:
 
 
 def load_2026_picks():
-    """Load and group picks from static CSVs and results.json for allowed players."""
-    profiles_by_uid = {}
-    with open(DATA_DIR / "profiles_rows.csv", newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            profiles_by_uid[row["device_uid"]] = row["player_name"]
+  """Load and group picks from static CSVs and results.json for allowed players."""
+  profiles_by_uid = {}
+  with open(DATA_DIR / "profiles_rows.csv", newline="", encoding="utf-8") as f:
+    for row in csv.DictReader(f):
+      profiles_by_uid[row["device_uid"]] = row["player_name"]
 
-    game_results = load_game_results()
+  game_results = load_game_results()
 
-    grouped = defaultdict(
-        lambda: {
-            "player_name": "",
-            "correct": 0,
-            "incorrect": 0,
-            "pending": 0,
-            "weeks": defaultdict(list),
-        }
+  grouped = defaultdict(
+      lambda: {
+          "player_name": "",
+          "correct": 0,
+          "incorrect": 0,
+          "pending": 0,
+          "weeks": defaultdict(list),
+      }
+  )
+
+  # Read all rows once so we can fix Week 1's 1-card circular shift
+  with open(DATA_DIR / "picks_rows.csv", newline="", encoding="utf-8") as f:
+    all_rows = list(csv.DictReader(f))
+
+  # Map each Week 1 card-N to its current espn_game_id
+  week1_card_to_gid = {
+      row["card_id"].strip(): row["espn_game_id"].strip()
+      for row in all_rows
+      if int(row["week_number"]) == 1
+  }
+
+  for row in all_rows:
+    uid = row["device_uid"]
+    player = profiles_by_uid.get(uid, uid).strip().upper()
+    if player not in ALLOWED_PLAYERS:
+      continue
+
+    week = int(row["week_number"])
+    card_id = row["card_id"].strip()
+    game_id = str(row["espn_game_id"]).strip()
+
+    # Fix Week 1's 1-card shift (card-1 -> card-2, ..., card-25 -> card-1)
+    if week == 1 and card_id.startswith("card-"):
+      card_num = int(card_id.split("-")[1])
+      next_card = f"card-{(card_num % 25) + 1}"
+      game_id = week1_card_to_gid.get(next_card, game_id)
+
+    chosen = row["chosen_team"].strip()
+    game_info = game_results.get(game_id)
+    winner = game_info["winner"] if game_info else None
+    matchup = game_info["matchup"] if game_info else f"Game {game_id}"
+
+    if winner is None:
+      status = "pending"
+      grouped[uid]["pending"] += 1
+    elif chosen.upper() == winner.strip().upper():
+      status = "correct"
+      grouped[uid]["correct"] += 1
+    else:
+      status = "incorrect"
+      grouped[uid]["incorrect"] += 1
+
+    grouped[uid]["player_name"] = player
+    grouped[uid]["weeks"][week].append({
+        "card_id": card_id,
+        "game_id": game_id,
+        "matchup": matchup,
+        "chosen_team": chosen,
+        "winner": winner,
+        "status": status,
+    })
+
+  players = []
+  for uid, data in grouped.items():
+    sorted_weeks = [
+        {"week": w, "picks": data["weeks"][w]}
+        for w in sorted(data["weeks"].keys())
+    ]
+    total = data["correct"] + data["incorrect"] + data["pending"]
+    players.append({
+        "player_name": data["player_name"],
+        "correct": data["correct"],
+        "incorrect": data["incorrect"],
+        "pending": data["pending"],
+        "total": total,
+        "weeks": sorted_weeks,
+    })
+
+  players.sort(key=lambda p: (-p["correct"], -p["total"], p["player_name"]))
+  return players
+
+
+def fetch_bowl_games() -> list[dict]:
+  """Fetch 2026-27 bowl games from today onward, cached for 2 minutes."""
+  now_ts = time.time()
+  if _bowl_cache["games"] and (
+      now_ts - _bowl_cache["timestamp"] < BOWL_CACHE_TTL
+  ):
+    return _bowl_cache["games"]
+
+  req = urllib.request.Request(
+      ESPN_BOWL_URL,
+      headers={"User-Agent": "Mozilla/5.0"},
+  )
+  try:
+    with urllib.request.urlopen(req, timeout=10) as resp:
+      data = json.loads(resp.read().decode("utf-8"))
+  except Exception:
+    return _bowl_cache["games"]
+
+  now_utc = datetime.now(timezone.utc)
+  today_et = now_utc.astimezone(EASTERN_TZ).date()
+
+  games = []
+  for event in data.get("events", []):
+    comp = event.get("competitions", [{}])[0]
+    raw_date = event.get("date")
+    if not raw_date:
+      continue
+
+    kickoff_utc = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+    kickoff_et = kickoff_utc.astimezone(EASTERN_TZ)
+
+    # Only include games scheduled from today onward
+    if kickoff_et.date() < today_et:
+      continue
+
+    competitors = comp.get("competitors", [])
+    if len(competitors) < 2:
+      continue
+
+    away = next(
+        (c for c in competitors if c.get("homeAway") == "away"), competitors[0]
+    )
+    home = next(
+        (c for c in competitors if c.get("homeAway") == "home"), competitors[1]
     )
 
-    # Read all rows once so we can fix Week 1's 1-card circular shift
-    with open(DATA_DIR / "picks_rows.csv", newline="", encoding="utf-8") as f:
-        all_rows = list(csv.DictReader(f))
+    def parse_team(c):
+      t = c.get("team", {})
+      curated_rank = c.get("curatedRank", {}).get("current")
+      rank = (
+          curated_rank
+          if isinstance(curated_rank, int) and 1 <= curated_rank <= 25
+          else None
+      )
+      records = c.get("records", [])
+      record = records[0].get("summary", "") if records else ""
+      return {
+          "abbr": t.get("abbreviation", "").upper(),
+          "name": t.get("shortDisplayName") or t.get("displayName", ""),
+          "logo": t.get("logo", ""),
+          "color": f"#{t['color']}" if t.get("color") else "#334155",
+          "score": c.get("score"),
+          "rank": rank,
+          "record": record,
+          "winner": c.get("winner", False),
+      }
 
-    # Map each Week 1 card-N to its current espn_game_id
-    week1_card_to_gid = {
-        row["card_id"].strip(): row["espn_game_id"].strip()
-        for row in all_rows
-        if int(row["week_number"]) == 1
-    }
+    notes = comp.get("notes", [])
+    bowl_name = notes[0].get("headline", "") if notes else event.get("name", "")
+    broadcasts = comp.get("broadcasts", [])
+    tv = (
+        broadcasts[0].get("names", [""])[0]
+        if broadcasts and broadcasts[0].get("names")
+        else ""
+    )
+    venue = comp.get("venue", {}).get("fullName", "")
+    status_type = comp.get("status", {}).get("type", {})
 
-    for row in all_rows:
-        uid = row["device_uid"]
-        player = profiles_by_uid.get(uid, uid).strip().upper()
-        if player not in ALLOWED_PLAYERS:
-            continue
+    games.append({
+        "espn_game_id": str(event["id"]),
+        "bowl_name": bowl_name,
+        "kickoff_utc": kickoff_utc.isoformat(),
+        "day_key": kickoff_et.strftime("%Y-%m-%d"),
+        "day_label": kickoff_et.strftime("%A, %B %-d, %Y"),
+        "time_label": kickoff_et.strftime("%-I:%M %p ET"),
+        "tv": tv,
+        "venue": venue,
+        "completed": status_type.get("completed", False),
+        "status_detail": status_type.get("shortDetail", ""),
+        "away": parse_team(away),
+        "home": parse_team(home),
+    })
 
-        week = int(row["week_number"])
-        card_id = row["card_id"].strip()
-        game_id = str(row["espn_game_id"]).strip()
+  games.sort(key=lambda g: g["kickoff_utc"])
+  _bowl_cache["timestamp"] = now_ts
+  _bowl_cache["games"] = games
+  return games
 
-        # Fix Week 1's 1-card shift (card-1 -> card-2, ..., card-25 -> card-1)
-        if week == 1 and card_id.startswith("card-"):
-            card_num = int(card_id.split("-")[1])
-            next_card = f"card-{(card_num % 25) + 1}"
-            game_id = week1_card_to_gid.get(next_card, game_id)
-
-        chosen = row["chosen_team"].strip()
-        game_info = game_results.get(game_id)
-        winner = game_info["winner"] if game_info else None
-        matchup = game_info["matchup"] if game_info else f"Game {game_id}"
-
-        if winner is None:
-            status = "pending"
-            grouped[uid]["pending"] += 1
-        elif chosen.upper() == winner.strip().upper():
-            status = "correct"
-            grouped[uid]["correct"] += 1
-        else:
-            status = "incorrect"
-            grouped[uid]["incorrect"] += 1
-
-        grouped[uid]["player_name"] = player
-        grouped[uid]["weeks"][week].append({
-            "card_id": card_id,
-            "game_id": game_id,
-            "matchup": matchup,
-            "chosen_team": chosen,
-            "winner": winner,
-            "status": status,
-        })
-
-    players = []
-    for uid, data in grouped.items():
-        sorted_weeks = [
-            {"week": w, "picks": data["weeks"][w]}
-            for w in sorted(data["weeks"].keys())
-        ]
-        total = data["correct"] + data["incorrect"] + data["pending"]
-        players.append({
-            "player_name": data["player_name"],
-            "correct": data["correct"],
-            "incorrect": data["incorrect"],
-            "pending": data["pending"],
-            "total": total,
-            "weeks": sorted_weeks,
-        })
-
-    players.sort(key=lambda p: (-p["correct"], -p["total"], p["player_name"]))
-    return players
 
 # ---------------------------------------------------------
 # 3. PAGE ROUTES
@@ -287,6 +391,123 @@ def picks_2026(request: Request):
   )
 
 
+@app.get("/bowl-games", response_class=HTMLResponse)
+def bowl_games_page(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = get_current_user(request)
+  if not user:
+    return RedirectResponse(url="/login", status_code=303)
+
+  user_id = get_user_id(user["username"])
+  if not user_id:
+    return RedirectResponse(url="/login", status_code=303)
+
+  games = fetch_bowl_games()
+  now_utc = datetime.now(timezone.utc)
+
+  user_picks = {}
+  conn = get_db_conn()
+  try:
+    with conn.cursor() as cur:
+      cur.execute(
+          "SELECT espn_game_id, chosen_team FROM bowl_picks WHERE user_id = %s",
+          (user_id,),
+      )
+      for gid, team in cur.fetchall():
+        user_picks[gid] = team
+  finally:
+    release_db_conn(conn)
+
+  grouped_days = defaultdict(lambda: {"day_label": "", "games": []})
+  for g in games:
+    kickoff = datetime.fromisoformat(g["kickoff_utc"])
+    game_view = dict(g)
+    game_view["locked"] = now_utc >= kickoff or g["completed"]
+    game_view["picked"] = user_picks.get(g["espn_game_id"])
+    grouped_days[g["day_key"]]["day_label"] = g["day_label"]
+    grouped_days[g["day_key"]]["games"].append(game_view)
+
+  days = [grouped_days[k] for k in sorted(grouped_days.keys())]
+
+  return templates.TemplateResponse(
+      request=request,
+      name="cfb/bowl_games.html",
+      context={
+          "user": user,
+          "is_admin": is_admin(user),
+          "days": days,
+          "total_games": len(games),
+          "total_picked": sum(
+              1 for g in games if g["espn_game_id"] in user_picks
+          ),
+      },
+  )
+
+
+@app.post("/api/bowl-picks")
+async def save_bowl_pick(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = get_current_user(request)
+  if not user:
+    return JSONResponse(
+        {"error": "Please log in to save picks."}, status_code=401
+    )
+
+  payload = await request.json()
+  game_id = str(payload.get("espn_game_id", "")).strip()
+  chosen_team = str(payload.get("chosen_team", "")).strip().upper()
+
+  if not game_id or not chosen_team:
+    return JSONResponse({"error": "Invalid pick data."}, status_code=400)
+
+  games = fetch_bowl_games()
+  game = next((g for g in games if g["espn_game_id"] == game_id), None)
+  if not game:
+    return JSONResponse({"error": "Game not found."}, status_code=404)
+
+  valid_teams = {game["away"]["abbr"], game["home"]["abbr"]}
+  if chosen_team not in valid_teams:
+    return JSONResponse(
+        {"error": "Invalid team for this matchup."}, status_code=400
+    )
+
+  kickoff_utc = datetime.fromisoformat(game["kickoff_utc"])
+  if datetime.now(timezone.utc) >= kickoff_utc or game["completed"]:
+    return JSONResponse(
+        {"error": "This game has already kicked off and is locked."},
+        status_code=403,
+    )
+
+  user_id = get_user_id(user["username"])
+  if not user_id:
+    return JSONResponse({"error": "User not found."}, status_code=401)
+
+  conn = get_db_conn()
+  try:
+    with conn:
+      with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO bowl_picks (user_id, espn_game_id, chosen_team, updated_at)
+            VALUES (%s, %s, %s, NOW())
+            ON CONFLICT (user_id, espn_game_id)
+            DO UPDATE SET chosen_team = EXCLUDED.chosen_team,
+                          updated_at = NOW()
+            """,
+            (user_id, game_id, chosen_team),
+        )
+  finally:
+    release_db_conn(conn)
+
+  return JSONResponse({
+      "ok": True,
+      "espn_game_id": game_id,
+      "chosen_team": chosen_team,
+  })
+
+
 @app.get("/admin", response_class=HTMLResponse)
 def admin_dashboard(request: Request):
   if not is_cfb_host(request):
@@ -311,6 +532,137 @@ def admin_dashboard(request: Request):
   )
 
 
+@app.post("/admin/reset-password")
+def admin_reset_password(
+    request: Request,
+    username: str = Form(...),
+    new_password: str = Form(...),
+):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  require_admin(request)
+
+  clean_user = username.strip().lower()
+  if len(new_password) < 8:
+    raise HTTPException(
+        status_code=400, detail="New password must be at least 8 characters."
+    )
+
+  pw_hash = bcrypt.hashpw(
+      new_password.encode("utf-8"), bcrypt.gensalt()
+  ).decode("utf-8")
+
+  conn = get_db_conn()
+  try:
+    with conn:
+      with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE users SET password_hash = %s WHERE username = %s",
+            (pw_hash, clean_user),
+        )
+  finally:
+    release_db_conn(conn)
+
+  return RedirectResponse(url="/admin", status_code=303)
+
+
+@app.get("/account", response_class=HTMLResponse)
+def account_page(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = get_current_user(request)
+  if not user:
+    return RedirectResponse(url="/login", status_code=303)
+  return templates.TemplateResponse(
+      request=request,
+      name="cfb/account.html",
+      context={"user": user, "error": None, "success": None, "domain": DOMAIN},
+  )
+
+
+@app.post("/account/username", response_class=HTMLResponse)
+def change_username(
+    request: Request,
+    new_username: str = Form(...),
+):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = get_current_user(request)
+  if not user:
+    return RedirectResponse(url="/login", status_code=303)
+
+  clean_user = new_username.strip().lower()
+  if not re.match(r"^[a-z0-9_]{3,20}$", clean_user):
+    return templates.TemplateResponse(
+        request=request,
+        name="cfb/account.html",
+        context={
+            "user": user,
+            "error": (
+                "Username must be 3–20 characters (letters, numbers, or _)."
+            ),
+            "success": None,
+            "domain": DOMAIN,
+        },
+        status_code=400,
+    )
+
+  old_user = user["username"]
+  if clean_user == old_user:
+    return RedirectResponse(url="/account", status_code=303)
+
+  new_email = f"{clean_user}@{DOMAIN}"
+
+  conn = get_db_conn()
+  try:
+    with conn:
+      with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE users
+            SET username = %s, site_email = %s
+            WHERE username = %s
+            """,
+            (clean_user, new_email, old_user),
+        )
+  except psycopg2.errors.UniqueViolation:
+    return templates.TemplateResponse(
+        request=request,
+        name="cfb/account.html",
+        context={
+            "user": user,
+            "error": f"{new_email} is already taken. Try another username.",
+            "success": None,
+            "domain": DOMAIN,
+        },
+        status_code=400,
+    )
+  finally:
+    release_db_conn(conn)
+
+  updated_user = {"username": clean_user, "site_email": new_email}
+  token = serializer.dumps(updated_user)
+  response = templates.TemplateResponse(
+      request=request,
+      name="cfb/account.html",
+      context={
+          "user": updated_user,
+          "error": None,
+          "success": f"Username updated! Your new login is {new_email}.",
+          "domain": DOMAIN,
+      },
+  )
+  response.set_cookie(
+      key=SESSION_COOKIE,
+      value=token,
+      httponly=True,
+      secure=IS_PROD,
+      samesite="lax",
+      max_age=604800,
+  )
+  return response
+
+
 @app.get("/signup", response_class=HTMLResponse)
 def signup_page(request: Request):
   if not is_cfb_host(request):
@@ -333,7 +685,6 @@ def signup_submit(
 
   clean_user = username.strip().lower()
 
-  # Basic validation: letters, numbers, underscores only
   if not re.match(r"^[a-z0-9_]{3,20}$", clean_user):
     return templates.TemplateResponse(
         request=request,
@@ -358,10 +709,7 @@ def signup_submit(
         status_code=400,
     )
 
-  # Automatically build their site-generated login email
   site_email = f"{clean_user}@{DOMAIN}"
-
-  # Hash the password with bcrypt before storing it
   pw_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode(
       "utf-8"
   )
@@ -372,9 +720,9 @@ def signup_submit(
       with conn.cursor() as cur:
         cur.execute(
             """
-                        INSERT INTO users (username, site_email, password_hash)
-                        VALUES (%s, %s, %s)
-                        """,
+            INSERT INTO users (username, site_email, password_hash)
+            VALUES (%s, %s, %s)
+            """,
             (clean_user, site_email, pw_hash),
         )
   except psycopg2.errors.UniqueViolation:
@@ -390,14 +738,13 @@ def signup_submit(
   finally:
     release_db_conn(conn)
 
-  # Log the user in right away with a signed, HttpOnly cookie
   token = serializer.dumps({"username": clean_user, "site_email": site_email})
   response = RedirectResponse(url="/", status_code=303)
   response.set_cookie(
       key=SESSION_COOKIE,
       value=token,
-      httponly=True,  # Blocks JavaScript from reading the cookie
-      secure=IS_PROD,  # HTTPS only in production
+      httponly=True,
+      secure=IS_PROD,
       samesite="lax",
       max_age=604800,
   )
@@ -425,8 +772,6 @@ def login_submit(
     raise HTTPException(status_code=404, detail="Not Found")
 
   clean_email = site_email.strip().lower()
-
-  # Allow users to type either "alex" or "alex@selfbuiltsoftware.com"
   if "@" not in clean_email:
     clean_email = f"{clean_email}@{DOMAIN}"
 
@@ -470,348 +815,3 @@ def logout():
   response = RedirectResponse(url="/", status_code=303)
   response.delete_cookie(SESSION_COOKIE)
   return response
-
-
-@app.post("/admin/reset-password")
-def admin_reset_password(
-    request: Request,
-    username: str = Form(...),
-    new_password: str = Form(...),
-):
-    if not is_cfb_host(request):
-        raise HTTPException(status_code=404, detail="Not Found")
-    require_admin(request)
-
-    clean_user = username.strip().lower()
-    if len(new_password) < 8:
-        raise HTTPException(
-            status_code=400, detail="New password must be at least 8 characters."
-        )
-
-    pw_hash = bcrypt.hashpw(
-        new_password.encode("utf-8"), bcrypt.gensalt()
-    ).decode("utf-8")
-
-    conn = get_db_conn()
-    try:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE users SET password_hash = %s WHERE username = %s",
-                    (pw_hash, clean_user),
-                )
-    finally:
-        release_db_conn(conn)
-
-    return RedirectResponse(url="/admin", status_code=303)
-
-@app.get("/account", response_class=HTMLResponse)
-def account_page(request: Request):
-    if not is_cfb_host(request):
-        raise HTTPException(status_code=404, detail="Not Found")
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse(url="/login", status_code=303)
-    return templates.TemplateResponse(
-        request=request,
-        name="cfb/account.html",
-        context={"user": user, "error": None, "success": None, "domain": DOMAIN},
-    )
-
-
-@app.post("/account/username", response_class=HTMLResponse)
-def change_username(
-    request: Request,
-    new_username: str = Form(...),
-):
-    if not is_cfb_host(request):
-        raise HTTPException(status_code=404, detail="Not Found")
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse(url="/login", status_code=303)
-
-    clean_user = new_username.strip().lower()
-    if not re.match(r"^[a-z0-9_]{3,20}$", clean_user):
-        return templates.TemplateResponse(
-            request=request,
-            name="cfb/account.html",
-            context={
-                "user": user,
-                "error": "Username must be 3–20 characters (letters, numbers, or _).",
-                "success": None,
-                "domain": DOMAIN,
-            },
-            status_code=400,
-        )
-
-    old_user = user["username"]
-    if clean_user == old_user:
-        return RedirectResponse(url="/account", status_code=303)
-
-    new_email = f"{clean_user}@{DOMAIN}"
-
-    conn = get_db_conn()
-    try:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    UPDATE users
-                    SET username = %s, site_email = %s
-                    WHERE username = %s
-                    """,
-                    (clean_user, new_email, old_user),
-                )
-    except psycopg2.errors.UniqueViolation:
-        return templates.TemplateResponse(
-            request=request,
-            name="cfb/account.html",
-            context={
-                "user": user,
-                "error": f"{new_email} is already taken. Try another username.",
-                "success": None,
-                "domain": DOMAIN,
-            },
-            status_code=400,
-        )
-    finally:
-        release_db_conn(conn)
-
-    # Re-sign the session cookie with the new username and site_email
-    updated_user = {"username": clean_user, "site_email": new_email}
-    token = serializer.dumps(updated_user)
-    response = templates.TemplateResponse(
-        request=request,
-        name="cfb/account.html",
-        context={
-            "user": updated_user,
-            "error": None,
-            "success": f"Username updated! Your new login is {new_email}.",
-            "domain": DOMAIN,
-        },
-    )
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        httponly=True,
-        secure=IS_PROD,
-        samesite="lax",
-        max_age=604800,
-    )
-    return response
-EASTERN_TZ = ZoneInfo("America/New_York")
-ESPN_BOWL_URL = (
-    "https://site.api.espn.com/apis/site/v2/sports/football/college-football/"
-    "scoreboard?seasontype=3&groups=80&limit=100"
-)
-
-_bowl_cache: dict = {"timestamp": 0.0, "games": []}
-BOWL_CACHE_TTL = 120  # 2 minutes
-
-
-def fetch_bowl_games() -> list[dict]:
-  """Fetch 2026-27 bowl games from today onward, cached for 2 minutes."""
-  now_ts = time.time()
-  if _bowl_cache["games"] and (now_ts - _bowl_cache["timestamp"] < BOWL_CACHE_TTL):
-    return _bowl_cache["games"]
-
-  req = urllib.request.Request(
-      ESPN_BOWL_URL,
-      headers={"User-Agent": "Mozilla/5.0"},
-  )
-  with urllib.request.urlopen(req, timeout=10) as resp:
-    data = json.loads(resp.read().decode("utf-8"))
-
-  now_utc = datetime.now(timezone.utc)
-  today_et = now_utc.astimezone(EASTERN_TZ).date()
-
-  games = []
-  for event in data.get("events", []):
-    comp = event.get("competitions", [{}])[0]
-    raw_date = event.get("date")
-    if not raw_date:
-      continue
-
-    kickoff_utc = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
-    kickoff_et = kickoff_utc.astimezone(EASTERN_TZ)
-
-    # Only include games scheduled from today onward
-    if kickoff_et.date() < today_et:
-      continue
-
-    competitors = comp.get("competitors", [])
-    if len(competitors) < 2:
-      continue
-
-    away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[0])
-    home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[1])
-
-    def parse_team(c):
-      t = c.get("team", {})
-      curated_rank = c.get("curatedRank", {}).get("current")
-      rank = curated_rank if isinstance(curated_rank, int) and 1 <= curated_rank <= 25 else None
-      records = c.get("records", [])
-      record = records[0].get("summary", "") if records else ""
-      return {
-          "abbr": t.get("abbreviation", "").upper(),
-          "name": t.get("shortDisplayName") or t.get("displayName", ""),
-          "logo": t.get("logo", ""),
-          "color": f"#{t['color']}" if t.get("color") else "#334155",
-          "score": c.get("score"),
-          "rank": rank,
-          "record": record,
-          "winner": c.get("winner", False),
-      }
-
-    notes = comp.get("notes", [])
-    bowl_name = notes[0].get("headline", "") if notes else event.get("name", "")
-    broadcasts = comp.get("broadcasts", [])
-    tv = broadcasts[0].get("names", [""])[0] if broadcasts and broadcasts[0].get("names") else ""
-    venue = comp.get("venue", {}).get("fullName", "")
-    status_type = comp.get("status", {}).get("type", {})
-
-    games.append({
-        "espn_game_id": str(event["id"]),
-        "bowl_name": bowl_name,
-        "kickoff_utc": kickoff_utc.isoformat(),
-        "day_key": kickoff_et.strftime("%Y-%m-%d"),
-        "day_label": kickoff_et.strftime("%A, %B %-d, %Y"),
-        "time_label": kickoff_et.strftime("%-I:%M %p ET"),
-        "tv": tv,
-        "venue": venue,
-        "completed": status_type.get("completed", False),
-        "status_detail": status_type.get("shortDetail", ""),
-        "away": parse_team(away),
-        "home": parse_team(home),
-    })
-
-  games.sort(key=lambda g: g["kickoff_utc"])
-  _bowl_cache["timestamp"] = now_ts
-  _bowl_cache["games"] = games
-  return games
-
-
-def get_user_id(username: str) -> int | None:
-  conn = get_db_conn()
-  try:
-    with conn.cursor() as cur:
-      cur.execute("SELECT id FROM users WHERE username = %s", (username,))
-      row = cur.fetchone()
-      return row[0] if row else None
-  finally:
-    release_db_conn(conn)
-
-
-@app.get("/bowl-games", response_class=HTMLResponse)
-def bowl_games_page(request: Request):
-  if not is_cfb_host(request):
-    raise HTTPException(status_code=404, detail="Not Found")
-  user = get_current_user(request)
-  if not user:
-    return RedirectResponse(url="/login", status_code=303)
-
-  user_id = get_user_id(user["username"])
-  if not user_id:
-    return RedirectResponse(url="/login", status_code=303)
-
-  games = fetch_bowl_games()
-  now_utc = datetime.now(timezone.utc)
-
-  # Load this user's saved bowl picks
-  user_picks = {}
-  conn = get_db_conn()
-  try:
-    with conn.cursor() as cur:
-      cur.execute(
-          "SELECT espn_game_id, chosen_team FROM bowl_picks WHERE user_id = %s",
-          (user_id,),
-      )
-      for gid, team in cur.fetchall():
-        user_picks[gid] = team
-  finally:
-    release_db_conn(conn)
-
-  # Group games by day in kickoff order and mark locked status
-  grouped_days = defaultdict(lambda: {"day_label": "", "games": []})
-  for g in games:
-    kickoff = datetime.fromisoformat(g["kickoff_utc"])
-    game_view = dict(g)
-    game_view["locked"] = now_utc >= kickoff or g["completed"]
-    game_view["picked"] = user_picks.get(g["espn_game_id"])
-    grouped_days[g["day_key"]]["day_label"] = g["day_label"]
-    grouped_days[g["day_key"]]["games"].append(game_view)
-
-  days = [grouped_days[k] for k in sorted(grouped_days.keys())]
-
-  return templates.TemplateResponse(
-      request=request,
-      name="cfb/bowl_games.html",
-      context={
-          "user": user,
-          "is_admin": is_admin(user),
-          "days": days,
-          "total_games": len(games),
-          "total_picked": len(user_picks),
-      },
-  )
-
-
-@app.post("/api/bowl-picks")
-async def save_bowl_pick(request: Request):
-  if not is_cfb_host(request):
-    raise HTTPException(status_code=404, detail="Not Found")
-  user = get_current_user(request)
-  if not user:
-    return JSONResponse({"error": "Please log in to save picks."}, status_code=401)
-
-  payload = await request.json()
-  game_id = str(payload.get("espn_game_id", "")).strip()
-  chosen_team = str(payload.get("chosen_team", "")).strip().upper()
-
-  if not game_id or not chosen_team:
-    return JSONResponse({"error": "Invalid pick data."}, status_code=400)
-
-  # Find game in live/cached schedule and enforce server-side kickoff lock
-  games = fetch_bowl_games()
-  game = next((g for g in games if g["espn_game_id"] == game_id), None)
-  if not game:
-    return JSONResponse({"error": "Game not found."}, status_code=404)
-
-  valid_teams = {game["away"]["abbr"], game["home"]["abbr"]}
-  if chosen_team not in valid_teams:
-    return JSONResponse({"error": "Invalid team for this matchup."}, status_code=400)
-
-  kickoff_utc = datetime.fromisoformat(game["kickoff_utc"])
-  if datetime.now(timezone.utc) >= kickoff_utc or game["completed"]:
-    return JSONResponse(
-        {"error": "This game has already kicked off and is locked."},
-        status_code=403,
-    )
-
-  user_id = get_user_id(user["username"])
-  if not user_id:
-    return JSONResponse({"error": "User not found."}, status_code=401)
-
-  conn = get_db_conn()
-  try:
-    with conn:
-      with conn.cursor() as cur:
-        cur.execute(
-            """
-                    INSERT INTO bowl_picks (user_id, espn_game_id, chosen_team, updated_at)
-                    VALUES (%s, %s, %s, NOW())
-                    ON CONFLICT (user_id, espn_game_id)
-                    DO UPDATE SET chosen_team = EXCLUDED.chosen_team,
-                                  updated_at = NOW()
-                    """,
-            (user_id, game_id, chosen_team),
-        )
-  finally:
-    release_db_conn(conn)
-
-  return JSONResponse({
-      "ok": True,
-      "espn_game_id": game_id,
-      "chosen_team": chosen_team,
-  })
-
