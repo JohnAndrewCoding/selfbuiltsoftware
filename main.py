@@ -3,6 +3,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -42,6 +43,32 @@ ESPN_BOWL_URL = (
 )
 _bowl_cache: dict = {"timestamp": 0.0, "games": []}
 BOWL_CACHE_TTL = 120  # 2 minutes
+
+_geo_cache: dict[str, tuple[float, float] | None] = {}
+_weather_cache: dict[str, tuple[float, dict]] = {}
+WEATHER_CACHE_TTL = 1800  # 30 minutes
+
+WMO_CONDITIONS = {
+    0: ("Clear", "☀️"),
+    1: ("Mostly Clear", "🌤️"),
+    2: ("Partly Cloudy", "⛅"),
+    3: ("Cloudy", "☁️"),
+    45: ("Fog", "🌫️"),
+    48: ("Fog", "🌫️"),
+    51: ("Light Drizzle", "🌦️"),
+    53: ("Drizzle", "🌦️"),
+    55: ("Heavy Drizzle", "🌧️"),
+    61: ("Light Rain", "🌦️"),
+    63: ("Rain", "🌧️"),
+    65: ("Heavy Rain", "🌧️"),
+    71: ("Light Snow", "🌨️"),
+    73: ("Snow", "❄️"),
+    75: ("Heavy Snow", "❄️"),
+    80: ("Showers", "🌦️"),
+    81: ("Showers", "🌧️"),
+    82: ("Heavy Showers", "⛈️"),
+    95: ("Thunderstorm", "⛈️"),
+}
 
 serializer = URLSafeTimedSerializer(SESSION_SECRET)
 db_pool: ThreadedConnectionPool | None = None
@@ -260,6 +287,114 @@ def load_2026_picks():
   return players
 
 
+def geocode_venue_city(city: str, state: str) -> tuple[float, float] | None:
+  """Look up (lat, lon) for a venue city/state using Open-Meteo Geocoding."""
+  if not city:
+    return None
+  query = f"{city}, {state}".strip(", ")
+  key = query.lower()
+  if key in _geo_cache:
+    return _geo_cache[key]
+
+  url = (
+      "https://geocoding-api.open-meteo.com/v1/search?"
+      + urllib.parse.urlencode({"name": query, "count": 1, "format": "json"})
+  )
+  try:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+      data = json.loads(resp.read().decode("utf-8"))
+    results = data.get("results") or []
+    if not results:
+      _geo_cache[key] = None
+      return None
+    coords = (float(results[0]["latitude"]), float(results[0]["longitude"]))
+    _geo_cache[key] = coords
+    return coords
+  except Exception:
+    return None
+
+
+def fetch_game_weather(city: str, state: str, kickoff_utc: datetime) -> dict | None:
+  """Fetch kickoff + 4-hour game forecast for an outdoor game (within 16 days)."""
+  days_away = (kickoff_utc - datetime.now(timezone.utc)).total_seconds() / 86400
+  if days_away < -0.5 or days_away > 15.5:
+    return None
+
+  coords = geocode_venue_city(city, state)
+  if not coords:
+    return None
+  lat, lon = coords
+
+  cache_key = f"{lat:.2f},{lon:.2f}"
+  now_ts = time.time()
+  cached = _weather_cache.get(cache_key)
+  if cached and (now_ts - cached[0] < WEATHER_CACHE_TTL):
+    forecast = cached[1]
+  else:
+    url = (
+        "https://api.open-meteo.com/v1/forecast?"
+        + urllib.parse.urlencode({
+            "latitude": lat,
+            "longitude": lon,
+            "hourly": "temperature_2m,precipitation_probability,wind_speed_10m,weather_code",
+            "temperature_unit": "fahrenheit",
+            "wind_speed_unit": "mph",
+            "timezone": "UTC",
+            "forecast_days": 16,
+        })
+    )
+    try:
+      req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+      with urllib.request.urlopen(req, timeout=6) as resp:
+        forecast = json.loads(resp.read().decode("utf-8"))
+      _weather_cache[cache_key] = (now_ts, forecast)
+    except Exception:
+      return None
+
+  hourly = forecast.get("hourly", {})
+  times = hourly.get("time", [])
+  temps = hourly.get("temperature_2m", [])
+  precips = hourly.get("precipitation_probability", [])
+  winds = hourly.get("wind_speed_10m", [])
+  codes = hourly.get("weather_code", [])
+
+  # Match the rounded kickoff hour in UTC
+  start_hour = kickoff_utc.replace(minute=0, second=0, microsecond=0).strftime(
+      "%Y-%m-%dT%H:00"
+  )
+  if start_hour not in times:
+    return None
+
+  idx = times.index(start_hour)
+  timeline = []
+  labels = ["Kickoff", "+1h", "+2h", "+3h"]
+
+  for offset, label in enumerate(labels):
+    i = idx + offset
+    if i >= len(times):
+      break
+    code = int(codes[i]) if codes[i] is not None else 0
+    cond_text, cond_icon = WMO_CONDITIONS.get(code, ("Cloudy", "☁️"))
+    timeline.append({
+        "label": label,
+        "temp": round(temps[i]) if temps[i] is not None else None,
+        "precip": int(precips[i]) if precips[i] is not None else 0,
+        "wind": round(winds[i]) if winds[i] is not None else 0,
+        "condition": cond_text,
+        "icon": cond_icon,
+    })
+
+  if not timeline:
+    return None
+
+  return {
+      "kickoff": timeline[0],
+      "timeline": timeline,
+      "location": f"{city}, {state}".strip(", "),
+  }
+
+
 def fetch_bowl_games() -> list[dict]:
   """Fetch 2026-27 bowl games from today onward, cached for 2 minutes."""
   now_ts = time.time()
@@ -335,7 +470,14 @@ def fetch_bowl_games() -> list[dict]:
         if broadcasts and broadcasts[0].get("names")
         else ""
     )
-    venue = comp.get("venue", {}).get("fullName", "")
+    venue_obj = comp.get("venue", {})
+    venue = venue_obj.get("fullName", "")
+    is_indoor = bool(venue_obj.get("indoor", False))
+    addr = venue_obj.get("address", {})
+    city = addr.get("city", "")
+    state = addr.get("state", "")
+    weather = None if is_indoor else fetch_game_weather(city, state, kickoff_utc)
+
     status_type = comp.get("status", {}).get("type", {})
 
     games.append({
@@ -347,6 +489,8 @@ def fetch_bowl_games() -> list[dict]:
         "time_label": kickoff_et.strftime("%-I:%M %p ET"),
         "tv": tv,
         "venue": venue,
+        "indoor": is_indoor,
+        "weather": weather,
         "completed": status_type.get("completed", False),
         "status_detail": status_type.get("shortDetail", ""),
         "away": parse_team(away),
