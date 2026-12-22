@@ -602,7 +602,7 @@ def change_username(
 EASTERN_TZ = ZoneInfo("America/New_York")
 ESPN_BOWL_URL = (
     "https://site.api.espn.com/apis/site/v2/sports/football/college-football/"
-    "scoreboard?seasontype=3&dates=20261222-20270131&limit=100"
+    "scoreboard?seasontype=3&groups=80&limit=100"
 )
 
 _bowl_cache: dict = {"timestamp": 0.0, "games": []}
