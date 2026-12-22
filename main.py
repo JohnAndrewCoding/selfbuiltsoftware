@@ -15,6 +15,15 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from psycopg2.pool import ThreadedConnectionPool
 
+import json
+import time
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
 # ---------------------------------------------------------
 # 1. CONFIGURATION (Reads secrets from Render Environment)
 # ---------------------------------------------------------
