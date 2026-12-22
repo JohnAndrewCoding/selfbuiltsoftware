@@ -104,6 +104,35 @@
                 </button>
               </div>
 
+              <div class="weather-strip">
+                {% if g.indoor %}
+                  <span class="indoor-badge">🏟️ Indoor / Dome</span>
+                {% elif g.weather %}
+                  <div class="weather-summary">
+                    <span class="outdoor-badge">🌤️ Outdoor</span>
+                    <span class="weather-kickoff">
+                      {{ g.weather.kickoff.icon }}
+                      <strong>{{ g.weather.kickoff.temp }}°F</strong>
+                      {{ g.weather.kickoff.condition }}
+                      &bull; {{ g.weather.kickoff.wind }} mph wind
+                      &bull; {{ g.weather.kickoff.precip }}% precip
+                    </span>
+                  </div>
+                  <div class="weather-timeline">
+                    {% for h in g.weather.timeline %}
+                      <div class="wx-slot">
+                        <span class="wx-label">{{ h.label }}</span>
+                        <span class="wx-icon">{{ h.icon }}</span>
+                        <span class="wx-temp">{{ h.temp }}°</span>
+                        <span class="wx-sub">{{ h.precip }}% &middot; {{ h.wind }}mph</span>
+                      </div>
+                    {% endfor %}
+                  </div>
+                {% else %}
+                  <span class="outdoor-badge">Outdoor &bull; Forecast available closer to kickoff</span>
+                {% endif %}
+              </div>
+
               <div class="game-footer">
                 <span class="venue">{{ g.venue }}</span>
                 <span class="save-status" aria-live="polite">
@@ -155,7 +184,6 @@
           statusEl.textContent = `Saved: ${data.chosen_team}`;
           statusEl.className = "save-status saved";
 
-          // Update picked counter at top
           const pickedTotal = document.querySelectorAll(".team-btn.is-selected").length;
           document.getElementById("picked-count").textContent = pickedTotal;
         } catch (err) {
