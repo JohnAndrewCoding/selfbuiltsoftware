@@ -315,7 +315,9 @@ def geocode_venue_city(city: str, state: str) -> tuple[float, float] | None:
     return None
 
 
-def fetch_game_weather(city: str, state: str, kickoff_utc: datetime) -> dict | None:
+def fetch_game_weather(
+    city: str, state: str, kickoff_utc: datetime
+) -> dict | None:
   """Fetch kickoff + 4-hour game forecast for an outdoor game (within 16 days)."""
   days_away = (kickoff_utc - datetime.now(timezone.utc)).total_seconds() / 86400
   if days_away < -0.5 or days_away > 15.5:
@@ -470,13 +472,28 @@ def fetch_bowl_games() -> list[dict]:
         if broadcasts and broadcasts[0].get("names")
         else ""
     )
+
     venue_obj = comp.get("venue", {})
     venue = venue_obj.get("fullName", "")
     is_indoor = bool(venue_obj.get("indoor", False))
     addr = venue_obj.get("address", {})
     city = addr.get("city", "")
     state = addr.get("state", "")
-    weather = None if is_indoor else fetch_game_weather(city, state, kickoff_utc)
+    weather = (
+        None if is_indoor else fetch_game_weather(city, state, kickoff_utc)
+    )
+
+    odds_list = comp.get("odds") or []
+    spread = ""
+    over_under = ""
+    favored_team = ""
+    if odds_list:
+      odds = odds_list[0]
+      spread = (odds.get("details") or "").strip()
+      if odds.get("overUnder") is not None:
+        over_under = f"O/U {odds['overUnder']}"
+      if spread and spread.upper() != "EVEN":
+        favored_team = spread.split()[0].upper()
 
     status_type = comp.get("status", {}).get("type", {})
 
@@ -491,6 +508,9 @@ def fetch_bowl_games() -> list[dict]:
         "venue": venue,
         "indoor": is_indoor,
         "weather": weather,
+        "spread": spread,
+        "over_under": over_under,
+        "favored_team": favored_team,
         "completed": status_type.get("completed", False),
         "status_detail": status_type.get("shortDetail", ""),
         "away": parse_team(away),
