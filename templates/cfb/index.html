@@ -11,6 +11,7 @@
     <div>
       <a href="/">Home</a>
       {% if user %}
+      <a href="/2026-picks" class="picks-btn">2026 Picks</a>
         <span style="margin-left:16px; color:#94a3b8;">{{ user.site_email }}</span>
         <form action="/logout" method="post" style="display:inline;">
           <button type="submit" class="nav-btn">Sign Out</button>
