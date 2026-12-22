@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import re
 from collections import defaultdict
@@ -19,6 +20,7 @@ from psycopg2.pool import ThreadedConnectionPool
 # ---------------------------------------------------------
 DATABASE_URL = os.environ["DATABASE_URL"]
 SESSION_SECRET = os.environ["SESSION_SECRET"]
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "").strip().lower()
 IS_PROD = os.environ.get("ENV", "production").lower() == "production"
 
 DOMAIN = "selfbuiltsoftware.com"
@@ -26,11 +28,8 @@ ALLOWED_CFB_HOSTS = {f"cfb.{DOMAIN}", "cfb.localhost"}
 SESSION_COOKIE = "sbs_session"
 
 DATA_DIR = Path("data")
+RESULTS_FILE = DATA_DIR / "results.json"
 ALLOWED_PLAYERS = {"CIGARETTIE", "T", "SAM", "BLAYNEYPOO", "DAVOS"}
-
-# Optional: map espn_game_id (str) -> winning team code (e.g., {"401858212": "TCU"})
-# Once populated, Correct / Incorrect tallies update automatically.
-GAME_RESULTS: dict[str, str] = {}
 
 serializer = URLSafeTimedSerializer(SESSION_SECRET)
 db_pool: ThreadedConnectionPool | None = None
@@ -115,12 +114,37 @@ def get_current_user(request: Request):
     return None
 
 
+def is_admin(user: dict | None) -> bool:
+  """Return True only if the logged-in user matches ADMIN_USERNAME."""
+  if not user or not ADMIN_USERNAME:
+    return False
+  return user.get("username", "").strip().lower() == ADMIN_USERNAME
+
+
+def require_admin(request: Request) -> dict:
+  """Block non-admins from accessing protected admin routes."""
+  user = get_current_user(request)
+  if not is_admin(user):
+    # Return 404 instead of 403 so visitors can't confirm the page exists
+    raise HTTPException(status_code=404, detail="Not Found")
+  return user
+
+
+def load_game_results() -> dict[str, dict]:
+  """Load static ESPN game results generated from Google Colab."""
+  if not RESULTS_FILE.exists():
+    return {}
+  return json.loads(RESULTS_FILE.read_text(encoding="utf-8"))
+
+
 def load_2026_picks():
-  """Load and group picks from static CSVs for the allowed players."""
+  """Load and group picks from static CSVs and results.json for allowed players."""
   profiles_by_uid = {}
   with open(DATA_DIR / "profiles_rows.csv", newline="", encoding="utf-8") as f:
     for row in csv.DictReader(f):
       profiles_by_uid[row["device_uid"]] = row["player_name"]
+
+  game_results = load_game_results()
 
   grouped = defaultdict(
       lambda: {
@@ -140,14 +164,17 @@ def load_2026_picks():
         continue
 
       week = int(row["week_number"])
-      game_id = str(row["espn_game_id"])
-      chosen = row["chosen_team"]
+      game_id = str(row["espn_game_id"]).strip()
+      chosen = row["chosen_team"].strip()
 
-      winner = GAME_RESULTS.get(game_id)
+      game_info = game_results.get(game_id)
+      winner = game_info["winner"] if game_info else None
+      matchup = game_info["matchup"] if game_info else f"Game {game_id}"
+
       if winner is None:
         status = "pending"
         grouped[uid]["pending"] += 1
-      elif chosen.upper() == winner.upper():
+      elif chosen.upper() == winner.strip().upper():
         status = "correct"
         grouped[uid]["correct"] += 1
       else:
@@ -158,6 +185,7 @@ def load_2026_picks():
       grouped[uid]["weeks"][week].append({
           "card_id": row["card_id"],
           "game_id": game_id,
+          "matchup": matchup,
           "chosen_team": chosen,
           "winner": winner,
           "status": status,
@@ -193,7 +221,7 @@ def home(request: Request):
     return templates.TemplateResponse(
         request=request,
         name="cfb/index.html",
-        context={"user": user},
+        context={"user": user, "is_admin": is_admin(user)},
     )
   return templates.TemplateResponse(
       request=request,
@@ -212,6 +240,30 @@ def picks_2026(request: Request):
       request=request,
       name="cfb/2026_picks.html",
       context={"user": user, "players": players},
+  )
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_dashboard(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = require_admin(request)
+
+  conn = get_db_conn()
+  try:
+    with conn.cursor() as cur:
+      cur.execute(
+          "SELECT id, username, site_email, created_at "
+          "FROM users ORDER BY created_at DESC"
+      )
+      users = cur.fetchall()
+  finally:
+    release_db_conn(conn)
+
+  return templates.TemplateResponse(
+      request=request,
+      name="cfb/admin.html",
+      context={"user": user, "users": users},
   )
 
 
