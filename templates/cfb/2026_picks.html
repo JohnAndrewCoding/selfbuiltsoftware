@@ -113,7 +113,7 @@
             <h3>Week {{ w.week }} ({{ w.picks | length }} picks)</h3>
             <div class="picks-grid">
               {% for p in w.picks %}
-                <span class="pick-pill {{ p.status }}" title="Game ID: {{ p.game_id }}">
+                <span class="pick-pill {{ p.status }}" title="{{ p.matchup }} (Winner: {{ p.winner or 'Pending' }})">
                   {{ p.chosen_team }}
                 </span>
               {% endfor %}
