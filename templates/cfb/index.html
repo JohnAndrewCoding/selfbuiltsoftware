@@ -11,6 +11,9 @@
     <div>
       <a href="/">Home</a>
       {% if user %}
+      {% if is_admin %}
+      <a href="/admin" class="picks-btn">Admin Panel</a>
+      {% endif %}
       <a href="/account" class ="picks-btn">{{ user.site_email }}</a>
       <a href="/2026-picks" class="picks-btn">2026 Picks</a>
         <span style="margin-left:16px; color:#94a3b8;">{{ user.site_email }}</span>
@@ -29,10 +32,6 @@
       <h1>Welcome, {{ user.username }}!</h1>
       <p>Your site account is <strong>{{ user.site_email }}</strong>.</p>
       <p class="hint">COMING SOON BIG THINGS!!!!!!!!!!!</p>
-
-{% if is_admin %}
-  <a href="/admin" class="btn">Admin Panel</a>
-{% endif %}
     {% else %}
       <h1>College Football Hub</h1>
       <p>Create an account with zero personal emails required — we generate your <strong>@selfbuiltsoftware.com</strong> sign-in handle automatically.</p>
