@@ -1,0 +1,219 @@
+.bowl-wrap {
+  max-width: 960px;
+  margin: 36px auto;
+  padding: 0 18px 60px;
+}
+
+.bowl-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 28px;
+}
+
+.bowl-hero h1 {
+  margin: 0 0 6px 0;
+  font-size: 1.9rem;
+}
+
+.subtitle {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 0.95rem;
+}
+
+.progress-pill {
+  background: #1e293b;
+  border: 1px solid #38bdf8;
+  color: #e0f2fe;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.day-group {
+  margin-bottom: 32px;
+}
+
+.day-heading {
+  font-size: 1.15rem;
+  color: #38bdf8;
+  border-bottom: 1px solid #334155;
+  padding-bottom: 8px;
+  margin: 0 0 14px 0;
+}
+
+.games-grid {
+  display: grid;
+  gap: 14px;
+}
+
+.game-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 14px;
+  padding: 16px 18px;
+  transition: border-color 0.15s ease;
+}
+
+.game-card:hover:not(.is-locked) {
+  border-color: #475569;
+}
+
+.game-card.is-locked {
+  opacity: 0.72;
+}
+
+.game-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  font-size: 0.85rem;
+}
+
+.bowl-title {
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.game-time {
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.lock-badge {
+  background: #7f1d1d;
+  color: #fecaca;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.matchup-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  align-items: center;
+}
+
+.vs-divider {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: 0.08em;
+}
+
+.team-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-top: 0;
+  padding: 12px 14px;
+  background: #0f172a;
+  border: 2px solid #334155;
+  border-radius: 10px;
+  color: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.team-btn:hover:not(:disabled) {
+  border-color: #60a5fa;
+  background: #172554;
+  transform: translateY(-1px);
+}
+
+.team-btn:disabled {
+  cursor: not-allowed;
+}
+
+.team-btn.is-selected {
+  border-color: #22c55e;
+  background: rgba(20, 83, 45, 0.55);
+}
+
+.team-logo {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.team-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.team-name {
+  font-weight: 700;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rank {
+  color: #facc15;
+  margin-right: 4px;
+  font-size: 0.85rem;
+}
+
+.team-record {
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+.pick-check {
+  opacity: 0;
+  color: #4ade80;
+  font-size: 1.15rem;
+  font-weight: 900;
+  transition: opacity 0.15s ease;
+}
+
+.team-btn.is-selected .pick-check {
+  opacity: 1;
+}
+
+.game-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.save-status.saved {
+  color: #4ade80;
+  font-weight: 600;
+}
+
+.save-status.saving {
+  color: #38bdf8;
+}
+
+.save-status.error-msg {
+  color: #f87171;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .matchup-row {
+    grid-template-columns: 1fr;
+  }
+  .vs-divider {
+    text-align: center;
+  }
+}
