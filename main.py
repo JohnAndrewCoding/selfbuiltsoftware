@@ -291,28 +291,40 @@ def geocode_venue_city(city: str, state: str) -> tuple[float, float] | None:
   """Look up (lat, lon) for a venue city/state using Open-Meteo Geocoding."""
   if not city:
     return None
-  query = f"{city}, {state}".strip(", ")
-  key = query.lower()
+  clean_city = city.strip()
+  clean_state = state.strip().upper()
+  key = f"{clean_city.lower()}|{clean_state.lower()}"
   if key in _geo_cache:
     return _geo_cache[key]
 
-  url = (
-      "https://geocoding-api.open-meteo.com/v1/search?"
-      + urllib.parse.urlencode({"name": query, "count": 1, "format": "json"})
-  )
-  try:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=5) as resp:
-      data = json.loads(resp.read().decode("utf-8"))
-    results = data.get("results") or []
-    if not results:
-      _geo_cache[key] = None
-      return None
-    coords = (float(results[0]["latitude"]), float(results[0]["longitude"]))
-    _geo_cache[key] = coords
-    return coords
-  except Exception:
-    return None
+  # Try "City, ST" first, then fall back to just "City"
+  queries = [f"{clean_city}, {clean_state}"] if clean_state else []
+  queries.append(clean_city)
+
+  for q in queries:
+    url = (
+        "https://geocoding-api.open-meteo.com/v1/search?"
+        + urllib.parse.urlencode({"name": q, "count": 5, "format": "json"})
+    )
+    try:
+      req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+      with urllib.request.urlopen(req, timeout=5) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+      results = data.get("results") or []
+      if results:
+        # Prefer a US result if available
+        pick = next(
+            (r for r in results if r.get("country_code") == "US"),
+            results[0],
+        )
+        coords = (float(pick["latitude"]), float(pick["longitude"]))
+        _geo_cache[key] = coords
+        return coords
+    except Exception:
+      continue
+
+  _geo_cache[key] = None
+  return None
 
 
 def fetch_game_weather(
