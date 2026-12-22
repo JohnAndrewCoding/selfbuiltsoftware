@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pick Bowl Games — Self-Built Software</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/bowl_games.css" />
+</head>
+<body>
+  <nav>
+    <div>Self-Built Software — CFB</div>
+    <div>
+      <a href="/">Home</a>
+      <a href="/bowl-games" class="picks-btn">Pick Bowl Games</a>
+      <a href="/2026-picks">2026 Picks</a>
+      <a href="/account">{{ user.site_email }}</a>
+      {% if is_admin %}
+        <a href="/admin">Admin</a>
+      {% endif %}
+      <form method="post" action="/logout" style="display:inline; margin-left:12px;">
+        <button type="submit" class="nav-btn">Sign Out</button>
+      </form>
+    </div>
+  </nav>
+
+  <main class="bowl-wrap">
+    <header class="bowl-hero">
+      <div>
+        <h1>2026–27 Bowl Pick'em</h1>
+        <p class="subtitle">Click a team to save your pick instantly. Picks lock automatically at scheduled kickoff.</p>
+      </div>
+      <div class="progress-pill">
+        <span id="picked-count">{{ total_picked }}</span> / {{ total_games }} Picked
+      </div>
+    </header>
+
+    {% if not days %}
+      <div class="empty-state">No upcoming bowl games found right now. Check back shortly.</div>
+    {% endif %}
+
+    {% for day in days %}
+      <section class="day-group">
+        <h2 class="day-heading">{{ day.day_label }}</h2>
+
+        <div class="games-grid">
+          {% for g in day.games %}
+            <article
+              class="game-card {% if g.locked %}is-locked{% endif %}"
+              data-game-id="{{ g.espn_game_id }}"
+            >
+              <div class="game-meta">
+                <span class="bowl-title">{{ g.bowl_name }}</span>
+                <span class="game-time">
+                  {% if g.locked %}
+                    <span class="lock-badge">Locked</span>
+                  {% else %}
+                    {{ g.time_label }}{% if g.tv %} &bull; {{ g.tv }}{% endif %}
+                  {% endif %}
+                </span>
+              </div>
+
+              <div class="matchup-row">
+                <!-- Away Team -->
+                <button
+                  type="button"
+                  class="team-btn {% if g.picked == g.away.abbr %}is-selected{% endif %}"
+                  data-team="{{ g.away.abbr }}"
+                  {% if g.locked %}disabled{% endif %}
+                >
+                  {% if g.away.logo %}
+                    <img src="{{ g.away.logo }}" alt="{{ g.away.abbr }}" class="team-logo" />
+                  {% endif %}
+                  <span class="team-info">
+                    <span class="team-name">
+                      {% if g.away.rank %}<span class="rank">#{{ g.away.rank }}</span>{% endif %}
+                      {{ g.away.name }}
+                    </span>
+                    <span class="team-record">{{ g.away.record }}</span>
+                  </span>
+                  <span class="pick-check">&#10003;</span>
+                </button>
+
+                <span class="vs-divider">VS</span>
+
+                <!-- Home Team -->
+                <button
+                  type="button"
+                  class="team-btn {% if g.picked == g.home.abbr %}is-selected{% endif %}"
+                  data-team="{{ g.home.abbr }}"
+                  {% if g.locked %}disabled{% endif %}
+                >
+                  {% if g.home.logo %}
+                    <img src="{{ g.home.logo }}" alt="{{ g.home.abbr }}" class="team-logo" />
+                  {% endif %}
+                  <span class="team-info">
+                    <span class="team-name">
+                      {% if g.home.rank %}<span class="rank">#{{ g.home.rank }}</span>{% endif %}
+                      {{ g.home.name }}
+                    </span>
+                    <span class="team-record">{{ g.home.record }}</span>
+                  </span>
+                  <span class="pick-check">&#10003;</span>
+                </button>
+              </div>
+
+              <div class="game-footer">
+                <span class="venue">{{ g.venue }}</span>
+                <span class="save-status" aria-live="polite">
+                  {% if g.picked %}Saved: {{ g.picked }}{% endif %}
+                </span>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+      </section>
+    {% endfor %}
+  </main>
+
+  <script>
+    document.querySelectorAll(".game-card:not(.is-locked) .team-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const card = btn.closest(".game-card");
+        const gameId = card.dataset.gameId;
+        const chosenTeam = btn.dataset.team;
+        const statusEl = card.querySelector(".save-status");
+        const allBtns = card.querySelectorAll(".team-btn");
+
+        statusEl.textContent = "Saving...";
+        statusEl.className = "save-status saving";
+
+        try {
+          const resp = await fetch("/api/bowl-picks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              espn_game_id: gameId,
+              chosen_team: chosenTeam,
+            }),
+          });
+          const data = await resp.json();
+
+          if (!resp.ok) {
+            statusEl.textContent = data.error || "Could not save pick.";
+            statusEl.className = "save-status error-msg";
+            if (resp.status === 403) {
+              card.classList.add("is-locked");
+              allBtns.forEach((b) => (b.disabled = true));
+            }
+            return;
+          }
+
+          allBtns.forEach((b) => b.classList.remove("is-selected"));
+          btn.classList.add("is-selected");
+          statusEl.textContent = `Saved: ${data.chosen_team}`;
+          statusEl.className = "save-status saved";
+
+          // Update picked counter at top
+          const pickedTotal = document.querySelectorAll(".team-btn.is-selected").length;
+          document.getElementById("picked-count").textContent = pickedTotal;
+        } catch (err) {
+          statusEl.textContent = "Network error. Try again.";
+          statusEl.className = "save-status error-msg";
+        }
+      });
+    });
+  </script>
+</body>
+</html>
