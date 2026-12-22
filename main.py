@@ -442,3 +442,37 @@ def logout():
   response = RedirectResponse(url="/", status_code=303)
   response.delete_cookie(SESSION_COOKIE)
   return response
+
+
+@app.post("/admin/reset-password")
+def admin_reset_password(
+    request: Request,
+    username: str = Form(...),
+    new_password: str = Form(...),
+):
+    if not is_cfb_host(request):
+        raise HTTPException(status_code=404, detail="Not Found")
+    require_admin(request)
+
+    clean_user = username.strip().lower()
+    if len(new_password) < 8:
+        raise HTTPException(
+            status_code=400, detail="New password must be at least 8 characters."
+        )
+
+    pw_hash = bcrypt.hashpw(
+        new_password.encode("utf-8"), bcrypt.gensalt()
+    ).decode("utf-8")
+
+    conn = get_db_conn()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE users SET password_hash = %s WHERE username = %s",
+                    (pw_hash, clean_user),
+                )
+    finally:
+        release_db_conn(conn)
+
+    return RedirectResponse(url="/admin", status_code=303)
