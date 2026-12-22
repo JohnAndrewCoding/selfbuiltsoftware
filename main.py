@@ -138,78 +138,94 @@ def load_game_results() -> dict[str, dict]:
 
 
 def load_2026_picks():
-  """Load and group picks from static CSVs and results.json for allowed players."""
-  profiles_by_uid = {}
-  with open(DATA_DIR / "profiles_rows.csv", newline="", encoding="utf-8") as f:
-    for row in csv.DictReader(f):
-      profiles_by_uid[row["device_uid"]] = row["player_name"]
+    """Load and group picks from static CSVs and results.json for allowed players."""
+    profiles_by_uid = {}
+    with open(DATA_DIR / "profiles_rows.csv", newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            profiles_by_uid[row["device_uid"]] = row["player_name"]
 
-  game_results = load_game_results()
+    game_results = load_game_results()
 
-  grouped = defaultdict(
-      lambda: {
-          "player_name": "",
-          "correct": 0,
-          "incorrect": 0,
-          "pending": 0,
-          "weeks": defaultdict(list),
-      }
-  )
+    grouped = defaultdict(
+        lambda: {
+            "player_name": "",
+            "correct": 0,
+            "incorrect": 0,
+            "pending": 0,
+            "weeks": defaultdict(list),
+        }
+    )
 
-  with open(DATA_DIR / "picks_rows.csv", newline="", encoding="utf-8") as f:
-    for row in csv.DictReader(f):
-      uid = row["device_uid"]
-      player = profiles_by_uid.get(uid, uid).strip().upper()
-      if player not in ALLOWED_PLAYERS:
-        continue
+    # Read all rows once so we can fix Week 1's 1-card circular shift
+    with open(DATA_DIR / "picks_rows.csv", newline="", encoding="utf-8") as f:
+        all_rows = list(csv.DictReader(f))
 
-      week = int(row["week_number"])
-      game_id = str(row["espn_game_id"]).strip()
-      chosen = row["chosen_team"].strip()
+    # Map each Week 1 card-N to its current espn_game_id
+    week1_card_to_gid = {
+        row["card_id"].strip(): row["espn_game_id"].strip()
+        for row in all_rows
+        if int(row["week_number"]) == 1
+    }
 
-      game_info = game_results.get(game_id)
-      winner = game_info["winner"] if game_info else None
-      matchup = game_info["matchup"] if game_info else f"Game {game_id}"
+    for row in all_rows:
+        uid = row["device_uid"]
+        player = profiles_by_uid.get(uid, uid).strip().upper()
+        if player not in ALLOWED_PLAYERS:
+            continue
 
-      if winner is None:
-        status = "pending"
-        grouped[uid]["pending"] += 1
-      elif chosen.upper() == winner.strip().upper():
-        status = "correct"
-        grouped[uid]["correct"] += 1
-      else:
-        status = "incorrect"
-        grouped[uid]["incorrect"] += 1
+        week = int(row["week_number"])
+        card_id = row["card_id"].strip()
+        game_id = str(row["espn_game_id"]).strip()
 
-      grouped[uid]["player_name"] = player
-      grouped[uid]["weeks"][week].append({
-          "card_id": row["card_id"],
-          "game_id": game_id,
-          "matchup": matchup,
-          "chosen_team": chosen,
-          "winner": winner,
-          "status": status,
-      })
+        # Fix Week 1's 1-card shift (card-1 -> card-2, ..., card-25 -> card-1)
+        if week == 1 and card_id.startswith("card-"):
+            card_num = int(card_id.split("-")[1])
+            next_card = f"card-{(card_num % 25) + 1}"
+            game_id = week1_card_to_gid.get(next_card, game_id)
 
-  players = []
-  for uid, data in grouped.items():
-    sorted_weeks = [
-        {"week": w, "picks": data["weeks"][w]}
-        for w in sorted(data["weeks"].keys())
-    ]
-    total = data["correct"] + data["incorrect"] + data["pending"]
-    players.append({
-        "player_name": data["player_name"],
-        "correct": data["correct"],
-        "incorrect": data["incorrect"],
-        "pending": data["pending"],
-        "total": total,
-        "weeks": sorted_weeks,
-    })
+        chosen = row["chosen_team"].strip()
+        game_info = game_results.get(game_id)
+        winner = game_info["winner"] if game_info else None
+        matchup = game_info["matchup"] if game_info else f"Game {game_id}"
 
-  players.sort(key=lambda p: (-p["correct"], -p["total"], p["player_name"]))
-  return players
+        if winner is None:
+            status = "pending"
+            grouped[uid]["pending"] += 1
+        elif chosen.upper() == winner.strip().upper():
+            status = "correct"
+            grouped[uid]["correct"] += 1
+        else:
+            status = "incorrect"
+            grouped[uid]["incorrect"] += 1
 
+        grouped[uid]["player_name"] = player
+        grouped[uid]["weeks"][week].append({
+            "card_id": card_id,
+            "game_id": game_id,
+            "matchup": matchup,
+            "chosen_team": chosen,
+            "winner": winner,
+            "status": status,
+        })
+
+    players = []
+    for uid, data in grouped.items():
+        sorted_weeks = [
+            {"week": w, "picks": data["weeks"][w]}
+            for w in sorted(data["weeks"].keys())
+        ]
+        total = data["correct"] + data["incorrect"] + data["pending"]
+        players.append({
+            "player_name": data["player_name"],
+            "correct": data["correct"],
+            "incorrect": data["incorrect"],
+            "pending": data["pending"],
+            "total": total,
+            "weeks": sorted_weeks,
+        })
+
+    players.sort(key=lambda p: (-p["correct"], -p["total"], p["player_name"]))
+    return players
 
 # ---------------------------------------------------------
 # 3. PAGE ROUTES
