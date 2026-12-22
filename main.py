@@ -66,7 +66,7 @@ def release_db_conn(conn):
 
 
 def init_db():
-  """Automatically create the users table if it doesn't exist yet."""
+  """Create the users and bowl_picks tables if they don't exist yet."""
   conn = get_db_conn()
   try:
     with conn:
@@ -77,12 +77,31 @@ def init_db():
                         username VARCHAR(32) UNIQUE NOT NULL,
                         site_email VARCHAR(120) UNIQUE NOT NULL,
                         password_hash TEXT NOT NULL,
+                        avatar_data TEXT,
+                        picks_player VARCHAR(32),
                         created_at TIMESTAMP DEFAULT NOW()
+                    );
+                """)
+        cur.execute(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT;"
+        )
+        cur.execute(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS picks_player VARCHAR(32);"
+        )
+
+        # Normalized bowl picks table linked to users(id)
+        cur.execute("""
+                    CREATE TABLE IF NOT EXISTS bowl_picks (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        espn_game_id VARCHAR(32) NOT NULL,
+                        chosen_team VARCHAR(16) NOT NULL,
+                        updated_at TIMESTAMPTZ DEFAULT NOW(),
+                        UNIQUE (user_id, espn_game_id)
                     );
                 """)
   finally:
     release_db_conn(conn)
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
