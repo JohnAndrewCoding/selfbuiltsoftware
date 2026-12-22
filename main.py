@@ -476,3 +476,100 @@ def admin_reset_password(
         release_db_conn(conn)
 
     return RedirectResponse(url="/admin", status_code=303)
+
+@app.get("/account", response_class=HTMLResponse)
+def account_page(request: Request):
+    if not is_cfb_host(request):
+        raise HTTPException(status_code=404, detail="Not Found")
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    return templates.TemplateResponse(
+        request=request,
+        name="cfb/account.html",
+        context={"user": user, "error": None, "success": None, "domain": DOMAIN},
+    )
+
+
+@app.post("/account/username", response_class=HTMLResponse)
+def change_username(
+    request: Request,
+    new_username: str = Form(...),
+):
+    if not is_cfb_host(request):
+        raise HTTPException(status_code=404, detail="Not Found")
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
+    clean_user = new_username.strip().lower()
+    if not re.match(r"^[a-z0-9_]{3,20}$", clean_user):
+        return templates.TemplateResponse(
+            request=request,
+            name="cfb/account.html",
+            context={
+                "user": user,
+                "error": "Username must be 3–20 characters (letters, numbers, or _).",
+                "success": None,
+                "domain": DOMAIN,
+            },
+            status_code=400,
+        )
+
+    old_user = user["username"]
+    if clean_user == old_user:
+        return RedirectResponse(url="/account", status_code=303)
+
+    new_email = f"{clean_user}@{DOMAIN}"
+
+    conn = get_db_conn()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE users
+                    SET username = %s, site_email = %s
+                    WHERE username = %s
+                    """,
+                    (clean_user, new_email, old_user),
+                )
+    except psycopg2.errors.UniqueViolation:
+        return templates.TemplateResponse(
+            request=request,
+            name="cfb/account.html",
+            context={
+                "user": user,
+                "error": f"{new_email} is already taken. Try another username.",
+                "success": None,
+                "domain": DOMAIN,
+            },
+            status_code=400,
+        )
+    finally:
+        release_db_conn(conn)
+
+    # Re-sign the session cookie with the new username and site_email
+    updated_user = {"username": clean_user, "site_email": new_email}
+    token = serializer.dumps(updated_user)
+    response = templates.TemplateResponse(
+        request=request,
+        name="cfb/account.html",
+        context={
+            "user": updated_user,
+            "error": None,
+            "success": f"Username updated! Your new login is {new_email}.",
+            "domain": DOMAIN,
+        },
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        secure=IS_PROD,
+        samesite="lax",
+        max_age=604800,
+    )
+    return response
+
+
