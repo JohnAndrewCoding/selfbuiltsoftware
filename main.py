@@ -1,6 +1,9 @@
+import csv
 import os
 import re
+from collections import defaultdict
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import bcrypt
 import psycopg2
@@ -9,49 +12,83 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from psycopg2.pool import ThreadedConnectionPool
 
 # ---------------------------------------------------------
 # 1. CONFIGURATION (Reads secrets from Render Environment)
 # ---------------------------------------------------------
 DATABASE_URL = os.environ["DATABASE_URL"]
 SESSION_SECRET = os.environ["SESSION_SECRET"]
+IS_PROD = os.environ.get("ENV", "production").lower() == "production"
+
 DOMAIN = "selfbuiltsoftware.com"
+ALLOWED_CFB_HOSTS = {f"cfb.{DOMAIN}", "cfb.localhost"}
 SESSION_COOKIE = "sbs_session"
 
+DATA_DIR = Path("data")
+ALLOWED_PLAYERS = {"CIGARETTIE", "T", "SAM", "BLAYNEYPOO", "DAVOS"}
+
+# Optional: map espn_game_id (str) -> winning team code (e.g., {"401858212": "TCU"})
+# Once populated, Correct / Incorrect tallies update automatically.
+GAME_RESULTS: dict[str, str] = {}
+
 serializer = URLSafeTimedSerializer(SESSION_SECRET)
+db_pool: ThreadedConnectionPool | None = None
 
 
 def is_cfb_host(request: Request) -> bool:
   """Return True if the visitor is on cfb.selfbuiltsoftware.com."""
   host = request.headers.get("host", "").split(":")[0].lower()
-  return host.startswith("cfb.")
+  return host in ALLOWED_CFB_HOSTS or host.startswith("cfb.")
 
 
-def get_db():
-  """Open a fresh connection to Supabase PostgreSQL."""
-  return psycopg2.connect(DATABASE_URL, sslmode="require")
+def get_db_conn():
+  """Borrow a connection from the Supabase PostgreSQL pool."""
+  if db_pool is None:
+    return psycopg2.connect(DATABASE_URL, sslmode="require")
+  return db_pool.getconn()
+
+
+def release_db_conn(conn):
+  """Return a connection to the pool (or close it if no pool exists)."""
+  if db_pool is None:
+    conn.close()
+  else:
+    db_pool.putconn(conn)
 
 
 def init_db():
   """Automatically create the users table if it doesn't exist yet."""
-  with get_db() as conn:
-    with conn.cursor() as cur:
-      cur.execute("""
-                CREATE TABLE IF NOT EXISTS users (
-                    id SERIAL PRIMARY KEY,
-                    username VARCHAR(32) UNIQUE NOT NULL,
-                    site_email VARCHAR(120) UNIQUE NOT NULL,
-                    password_hash TEXT NOT NULL,
-                    created_at TIMESTAMP DEFAULT NOW()
-                );
-            """)
-    conn.commit()
+  conn = get_db_conn()
+  try:
+    with conn:
+      with conn.cursor() as cur:
+        cur.execute("""
+                    CREATE TABLE IF NOT EXISTS users (
+                        id SERIAL PRIMARY KEY,
+                        username VARCHAR(32) UNIQUE NOT NULL,
+                        site_email VARCHAR(120) UNIQUE NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        created_at TIMESTAMP DEFAULT NOW()
+                    );
+                """)
+  finally:
+    release_db_conn(conn)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+  global db_pool
+  db_pool = ThreadedConnectionPool(
+      minconn=1,
+      maxconn=10,
+      dsn=DATABASE_URL,
+      sslmode="require",
+  )
   init_db()
   yield
+  if db_pool is not None:
+    db_pool.closeall()
 
 
 # ---------------------------------------------------------
@@ -78,8 +115,76 @@ def get_current_user(request: Request):
     return None
 
 
+def load_2026_picks():
+  """Load and group picks from static CSVs for the allowed players."""
+  profiles_by_uid = {}
+  with open(DATA_DIR / "profiles_rows.csv", newline="", encoding="utf-8") as f:
+    for row in csv.DictReader(f):
+      profiles_by_uid[row["device_uid"]] = row["player_name"]
+
+  grouped = defaultdict(
+      lambda: {
+          "player_name": "",
+          "correct": 0,
+          "incorrect": 0,
+          "pending": 0,
+          "weeks": defaultdict(list),
+      }
+  )
+
+  with open(DATA_DIR / "picks_rows.csv", newline="", encoding="utf-8") as f:
+    for row in csv.DictReader(f):
+      uid = row["device_uid"]
+      player = profiles_by_uid.get(uid, uid).strip().upper()
+      if player not in ALLOWED_PLAYERS:
+        continue
+
+      week = int(row["week_number"])
+      game_id = str(row["espn_game_id"])
+      chosen = row["chosen_team"]
+
+      winner = GAME_RESULTS.get(game_id)
+      if winner is None:
+        status = "pending"
+        grouped[uid]["pending"] += 1
+      elif chosen.upper() == winner.upper():
+        status = "correct"
+        grouped[uid]["correct"] += 1
+      else:
+        status = "incorrect"
+        grouped[uid]["incorrect"] += 1
+
+      grouped[uid]["player_name"] = player
+      grouped[uid]["weeks"][week].append({
+          "card_id": row["card_id"],
+          "game_id": game_id,
+          "chosen_team": chosen,
+          "winner": winner,
+          "status": status,
+      })
+
+  players = []
+  for uid, data in grouped.items():
+    sorted_weeks = [
+        {"week": w, "picks": data["weeks"][w]}
+        for w in sorted(data["weeks"].keys())
+    ]
+    total = data["correct"] + data["incorrect"] + data["pending"]
+    players.append({
+        "player_name": data["player_name"],
+        "correct": data["correct"],
+        "incorrect": data["incorrect"],
+        "pending": data["pending"],
+        "total": total,
+        "weeks": sorted_weeks,
+    })
+
+  players.sort(key=lambda p: (-p["correct"], -p["total"], p["player_name"]))
+  return players
+
+
 # ---------------------------------------------------------
-# 3. PAGE ROUTES (Add new pages here in the future!)
+# 3. PAGE ROUTES
 # ---------------------------------------------------------
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
@@ -94,6 +199,19 @@ def home(request: Request):
       request=request,
       name="portfolio.html",
       context={"user": user},
+  )
+
+
+@app.get("/2026-picks", response_class=HTMLResponse)
+def picks_2026(request: Request):
+  if not is_cfb_host(request):
+    raise HTTPException(status_code=404, detail="Not Found")
+  user = get_current_user(request)
+  players = load_2026_picks()
+  return templates.TemplateResponse(
+      request=request,
+      name="cfb/2026_picks.html",
+      context={"user": user, "players": players},
   )
 
 
@@ -152,17 +270,17 @@ def signup_submit(
       "utf-8"
   )
 
+  conn = get_db_conn()
   try:
-    with get_db() as conn:
+    with conn:
       with conn.cursor() as cur:
         cur.execute(
             """
-                    INSERT INTO users (username, site_email, password_hash)
-                    VALUES (%s, %s, %s)
-                    """,
+                        INSERT INTO users (username, site_email, password_hash)
+                        VALUES (%s, %s, %s)
+                        """,
             (clean_user, site_email, pw_hash),
         )
-      conn.commit()
   except psycopg2.errors.UniqueViolation:
     return templates.TemplateResponse(
         request=request,
@@ -173,6 +291,8 @@ def signup_submit(
         },
         status_code=400,
     )
+  finally:
+    release_db_conn(conn)
 
   # Log the user in right away with a signed, HttpOnly cookie
   token = serializer.dumps({"username": clean_user, "site_email": site_email})
@@ -181,7 +301,7 @@ def signup_submit(
       key=SESSION_COOKIE,
       value=token,
       httponly=True,  # Blocks JavaScript from reading the cookie
-      secure=True,  # Only sends over HTTPS
+      secure=IS_PROD,  # HTTPS only in production
       samesite="lax",
       max_age=604800,
   )
@@ -214,7 +334,8 @@ def login_submit(
   if "@" not in clean_email:
     clean_email = f"{clean_email}@{DOMAIN}"
 
-  with get_db() as conn:
+  conn = get_db_conn()
+  try:
     with conn.cursor() as cur:
       cur.execute(
           "SELECT username, site_email, password_hash FROM users WHERE"
@@ -222,6 +343,8 @@ def login_submit(
           (clean_email,),
       )
       row = cur.fetchone()
+  finally:
+    release_db_conn(conn)
 
   if not row or not bcrypt.checkpw(
       password.encode("utf-8"), row[2].encode("utf-8")
@@ -239,7 +362,7 @@ def login_submit(
       key=SESSION_COOKIE,
       value=token,
       httponly=True,
-      secure=True,
+      secure=IS_PROD,
       samesite="lax",
       max_age=604800,
   )
