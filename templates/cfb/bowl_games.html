@@ -9,22 +9,28 @@
 </head>
 <body>
   <nav>
-    <div><a href="/">
-  <img src="/static/logo.jpeg" alt="Self Built Software Logo" class="site-logo">
-</a></div>
-    <div>
-      <a href="/">Home</a>
+  <a href="/" class="logo-link">
+    <img src="/static/logo.jpeg" alt="Self Built Software Logo" class="site-logo">
+  </a>
+
+  <div class="nav-links">
+    <a href="/" class="picks-btn">Home</a>
+    {% if user %}
       <a href="/bowl-games" class="picks-btn">Pick Bowl Games</a>
-      <a href="/2026-picks">2026 Picks</a>
-      <a href="/account">{{ user.site_email }}</a>
+      <a href="/2026-picks" class="picks-btn">2026 Picks</a>
+      <a href="/account" class="picks-btn">{{ user.site_email }}</a>
       {% if is_admin %}
-        <a href="/admin">Admin</a>
+        <a href="/admin" class="picks-btn">Admin</a>
       {% endif %}
-      <form method="post" action="/logout" style="display:inline; margin-left:12px;">
-        <button type="submit" class="nav-btn">Sign Out</button>
+      <form action="/logout" method="post">
+        <button type="submit" class="picks-btn">Sign Out</button>
       </form>
-    </div>
-  </nav>
+    {% else %}
+      <a href="/login" class="picks-btn">Sign In</a>
+      <a href="/signup" class="picks-btn">Sign Up</a>
+    {% endif %}
+  </div>
+</nav>
 
   <main class="bowl-wrap">
     <header class="bowl-hero">
