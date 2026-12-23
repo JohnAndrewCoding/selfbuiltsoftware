@@ -6,16 +6,41 @@
   <title>Transfer Portal Tracker | Self-Built Software</title>
   <link rel="stylesheet" href="/static/style.css">
   <style>
-    .portal-wrap { max-width: 1180px; margin: 32px auto; padding: 0 24px 60px; }
-    .portal-header { margin-bottom: 24px; }
+    .portal-wrap { max-width: 1200px; margin: 32px auto; padding: 0 24px 60px; }
+    .portal-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
     .portal-header h1 { margin: 0 0 6px; font-size: 1.9rem; }
     .portal-header p { margin: 0; color: #94a3b8; }
+
+    /* Year toggle buttons */
+    .year-toggle { display: flex; gap: 8px; }
+    .year-btn {
+      padding: 9px 18px;
+      border-radius: 999px;
+      border: 1px solid #334155;
+      background: #131c2e;
+      color: #cbd5e1;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+    .year-btn.active {
+      background: #4f7cff;
+      border-color: #4f7cff;
+      color: #fff;
+    }
 
     .stats-row {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
       gap: 16px;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
     }
     .stat-card {
       background: #162033;
@@ -26,25 +51,88 @@
     .stat-card .label { font-size: 0.78rem; text-transform: uppercase; color: #94a3b8; letter-spacing: 0.04em; }
     .stat-card .value { font-size: 1.65rem; font-weight: 700; margin-top: 4px; color: #f8fafc; }
 
-    .filter-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
+    /* Filter bar */
+    .filter-card {
       background: #131c2e;
       border: 1px solid #26334d;
       border-radius: 12px;
       padding: 16px;
       margin-bottom: 20px;
     }
-    .filter-bar input, .filter-bar select {
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .filter-bar input[type="text"], .filter-bar select {
       background: #0b1120;
       border: 1px solid #334155;
       color: #f8fafc;
       padding: 9px 14px;
       border-radius: 999px;
       font-size: 0.9rem;
+      outline: none;
+    }
+    .filter-bar input[type="text"]:focus, .filter-bar select:focus {
+      border-color: #4f7cff;
     }
 
+    /* Autocomplete wrapper for teams */
+    .team-picker-wrap { position: relative; min-width: 220px; }
+    .team-dropdown {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      max-height: 220px;
+      overflow-y: auto;
+      z-index: 50;
+      display: none;
+    }
+    .team-dropdown.open { display: block; }
+    .team-option {
+      padding: 9px 14px;
+      cursor: pointer;
+      font-size: 0.88rem;
+      color: #e2e8f0;
+    }
+    .team-option:hover { background: #1e293b; color: #fff; }
+
+    /* Selected team bubbles */
+    .team-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .team-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(79, 124, 255, 0.2);
+      border: 1px solid #4f7cff;
+      color: #e0e7ff;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .team-chip button {
+      background: none;
+      border: none;
+      color: #93c5fd;
+      cursor: pointer;
+      font-size: 1rem;
+      line-height: 1;
+      padding: 0;
+    }
+    .team-chip button:hover { color: #fff; }
+
+    /* Table */
     .table-wrap {
       overflow-x: auto;
       background: #162033;
@@ -53,8 +141,24 @@
     }
     table { width: 100%; border-collapse: collapse; text-align: left; }
     th, td { padding: 13px 16px; border-bottom: 1px solid #26334d; font-size: 0.9rem; }
-    th { background: #0f172a; color: #94a3b8; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    th {
+      background: #0f172a;
+      color: #94a3b8;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+    th a {
+      color: inherit;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    th a:hover, th a.active-sort { color: #fff; }
     tr:hover td { background: rgba(79, 124, 255, 0.06); }
+
     .badge {
       display: inline-block;
       padding: 3px 10px;
@@ -93,8 +197,15 @@
 
 <main class="portal-wrap">
   <div class="portal-header">
-    <h1>{{ year }} Transfer Portal Tracker</h1>
-    <p>Filter players entering the portal, commitments, positions, and team movement.</p>
+    <div>
+      <h1>{{ year }} Transfer Portal Tracker</h1>
+      <p>Search players, compare exact teams, and click any column header to sort.</p>
+    </div>
+
+    <div class="year-toggle">
+      <a href="/transfer-portal?year=2027" class="year-btn {% if year == 2027 %}active{% endif %}">2027 Portal</a>
+      <a href="/transfer-portal?year=2026" class="year-btn {% if year == 2026 %}active{% endif %}">2026 Portal</a>
+    </div>
   </div>
 
   <div class="stats-row">
@@ -116,39 +227,65 @@
     </div>
   </div>
 
-  <form class="filter-bar" method="get" action="/transfer-portal">
-    <input type="text" name="team" value="{{ team }}" placeholder="Filter by team...">
-    <select name="position">
-      <option value="">All Positions</option>
-      {% for pos in ['QB','RB','WR','TE','OT','IOL','EDGE','DL','LB','CB','S','K','P'] %}
-        <option value="{{ pos }}" {% if position == pos %}selected{% endif %}>{{ pos }}</option>
-      {% endfor %}
-    </select>
-    <select name="status">
-      <option value="all" {% if status == 'all' %}selected{% endif %}>All Statuses</option>
-      <option value="committed" {% if status == 'committed' %}selected{% endif %}>Committed</option>
-      <option value="uncommitted" {% if status == 'uncommitted' %}selected{% endif %}>Available / Uncommitted</option>
-    </select>
-    <select name="year">
-      {% for y in [2026, 2025, 2024, 2023] %}
-        <option value="{{ y }}" {% if year == y %}selected{% endif %}>{{ y }}</option>
-      {% endfor %}
-    </select>
-    <button type="submit" class="picks-btn">Filter</button>
+  <form class="filter-card" id="portalForm" method="get" action="/transfer-portal">
+    <input type="hidden" name="year" value="{{ year }}">
+    <input type="hidden" name="teams" id="teamsHidden" value="{{ teams }}">
+    <input type="hidden" name="sort" value="{{ sort }}">
+    <input type="hidden" name="order" value="{{ order }}">
+
+    <div class="filter-bar">
+      <input type="text" name="player" value="{{ player }}" placeholder="Search player name...">
+
+      <!-- Team Autocomplete -->
+      <div class="team-picker-wrap">
+        <input type="text" id="teamSearchInput" placeholder="Add team (e.g. Texas)..." autocomplete="off">
+        <div class="team-dropdown" id="teamDropdown"></div>
+      </div>
+
+      <select name="position">
+        <option value="">All Positions</option>
+        {% for pos in ['QB','RB','WR','TE','OT','IOL','EDGE','DL','LB','CB','S','K','P'] %}
+          <option value="{{ pos }}" {% if position == pos %}selected{% endif %}>{{ pos }}</option>
+        {% endfor %}
+      </select>
+
+      <select name="status">
+        <option value="all" {% if status == 'all' %}selected{% endif %}>All Statuses</option>
+        <option value="committed" {% if status == 'committed' %}selected{% endif %}>Committed</option>
+        <option value="uncommitted" {% if status == 'uncommitted' %}selected{% endif %}>In Portal / Uncommitted</option>
+      </select>
+
+      <button type="submit" class="picks-btn">Apply Filters</button>
+      <a href="/transfer-portal?year={{ year }}" class="year-btn">Clear</a>
+    </div>
+
+    <!-- Selected Team Bubbles -->
+    <div class="team-chips" id="teamChips"></div>
   </form>
+
+  {% macro sort_link(col, label) %}
+    {% set next_order = 'asc' if (sort == col and order == 'desc') else 'desc' %}
+    <a
+      href="/transfer-portal?year={{ year }}&player={{ player | urlencode }}&teams={{ teams | urlencode }}&position={{ position }}&status={{ status }}&sort={{ col }}&order={{ next_order }}"
+      class="{% if sort == col %}active-sort{% endif %}"
+    >
+      {{ label }}
+      {% if sort == col %}{{ '▲' if order == 'asc' else '▼' }}{% endif %}
+    </a>
+  {% endmacro %}
 
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>Player</th>
-          <th>Pos</th>
-          <th>From</th>
-          <th>To</th>
-          <th>Status</th>
-          <th>Stars / Rating</th>
-          <th>Eligibility</th>
-          <th>Date</th>
+          <th>{{ sort_link('player', 'Player') }}</th>
+          <th>{{ sort_link('position', 'Pos') }}</th>
+          <th>{{ sort_link('origin', 'From') }}</th>
+          <th>{{ sort_link('destination', 'To') }}</th>
+          <th>{{ sort_link('status', 'Status') }}</th>
+          <th>{{ sort_link('stars', 'Stars / Rating') }}</th>
+          <th>{{ sort_link('eligibility', 'Eligibility') }}</th>
+          <th>{{ sort_link('date', 'Date') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -183,5 +320,82 @@
     </table>
   </div>
 </main>
+
+<script>
+  const allTeams = {{ available_teams | tojson }};
+  let selectedTeams = {{ selected_teams | tojson }};
+
+  const form = document.getElementById("portalForm");
+  const input = document.getElementById("teamSearchInput");
+  const dropdown = document.getElementById("teamDropdown");
+  const chipsContainer = document.getElementById("teamChips");
+  const hiddenInput = document.getElementById("teamsHidden");
+
+  function syncAndRenderChips() {
+    hiddenInput.value = selectedTeams.join(",");
+    chipsContainer.innerHTML = "";
+    selectedTeams.forEach((team) => {
+      const chip = document.createElement("span");
+      chip.className = "team-chip";
+      chip.textContent = team;
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.innerHTML = "&times;";
+      removeBtn.title = `Remove ${team}`;
+      removeBtn.onclick = () => {
+        selectedTeams = selectedTeams.filter((t) => t !== team);
+        syncAndRenderChips();
+        form.submit();
+      };
+
+      chip.appendChild(removeBtn);
+      chipsContainer.appendChild(chip);
+    });
+  }
+
+  function renderDropdown(query) {
+    const q = query.trim().toLowerCase();
+    dropdown.innerHTML = "";
+    if (!q) {
+      dropdown.classList.remove("open");
+      return;
+    }
+
+    const matches = allTeams
+      .filter((t) => t.toLowerCase().includes(q) && !selectedTeams.includes(t))
+      .slice(0, 12);
+
+    if (matches.length === 0) {
+      dropdown.classList.remove("open");
+      return;
+    }
+
+    matches.forEach((team) => {
+      const option = document.createElement("div");
+      option.className = "team-option";
+      option.textContent = team;
+      option.onclick = () => {
+        selectedTeams.push(team);
+        input.value = "";
+        dropdown.classList.remove("open");
+        syncAndRenderChips();
+        form.submit();
+      };
+      dropdown.appendChild(option);
+    });
+
+    dropdown.classList.add("open");
+  }
+
+  input.addEventListener("input", () => renderDropdown(input.value));
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".team-picker-wrap")) {
+      dropdown.classList.remove("open");
+    }
+  });
+
+  syncAndRenderChips();
+</script>
 </body>
 </html>
