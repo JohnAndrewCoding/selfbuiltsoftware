@@ -1218,7 +1218,7 @@ def transfer_portal(
             "filtered_count": len(filtered),
         },
     )
-    _recruiting_cache = {}  # key: (year, team_lower) -> (timestamp, data)
+_recruiting_cache = {}  # key: (year, team_lower) -> (timestamp, data)
 RECRUIT_CACHE_TTL = 1800  # 30 minutes
 
 # Full state name -> 2-letter code (in case the API returns a full name)
