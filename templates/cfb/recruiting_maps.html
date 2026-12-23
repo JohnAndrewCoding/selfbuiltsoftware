@@ -23,6 +23,7 @@
       display: flex;
       flex-wrap: wrap;
       gap: 10px;
+      align-items: center;
       background: #131c2e;
       border: 1px solid #26334d;
       border-radius: 12px;
@@ -38,6 +39,34 @@
       font-size: 0.9rem;
       outline: none;
     }
+    .search-bar input:focus, .search-bar select:focus {
+      border-color: #4f7cff;
+    }
+
+    /* Autocomplete dropdown for team picker */
+    .team-picker-wrap { position: relative; min-width: 240px; }
+    .team-picker-wrap input { width: 100%; box-sizing: border-box; }
+    .team-dropdown {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      max-height: 240px;
+      overflow-y: auto;
+      z-index: 50;
+      display: none;
+    }
+    .team-dropdown.open { display: block; }
+    .team-option {
+      padding: 9px 14px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      color: #e2e8f0;
+    }
+    .team-option:hover { background: #1e293b; color: #fff; }
 
     .map-card {
       background: #162033;
@@ -110,8 +139,18 @@
     </div>
   </div>
 
-  <form class="search-bar" method="get" action="/recruiting-maps">
-    <input type="text" name="team" value="{{ team }}" placeholder="Enter team (e.g. Georgia, Texas)...">
+  <form class="search-bar" id="recruitingForm" method="get" action="/recruiting-maps">
+    <div class="team-picker-wrap">
+      <input
+        type="text"
+        name="team"
+        id="teamSearchInput"
+        value="{{ team }}"
+        placeholder="Search team (e.g. Georgia, Texas)..."
+        autocomplete="off"
+      >
+      <div class="team-dropdown" id="teamDropdown"></div>
+    </div>
     <select name="year">
       {% for y in [2027, 2026, 2025, 2024, 2023] %}
         <option value="{{ y }}" {% if year == y %}selected{% endif %}>{{ y }} Class</option>
@@ -163,7 +202,49 @@
   const stateCounts = {{ state_counts | tojson }};
   const byState = {{ by_state | tojson }};
   const usStates = {{ us_states | tojson }};
+  const allTeams = {{ available_teams | tojson }};
 
+  // --- Team Autocomplete Dropdown ---
+  const recruitingForm = document.getElementById("recruitingForm");
+  const teamInput = document.getElementById("teamSearchInput");
+  const teamDropdown = document.getElementById("teamDropdown");
+
+  function renderTeamDropdown(query) {
+    const q = query.trim().toLowerCase();
+    teamDropdown.innerHTML = "";
+    const matches = q
+      ? allTeams.filter(t => t.toLowerCase().includes(q)).slice(0, 12)
+      : allTeams.slice(0, 12);
+
+    if (matches.length === 0) {
+      teamDropdown.classList.remove("open");
+      return;
+    }
+
+    matches.forEach(name => {
+      const option = document.createElement("div");
+      option.className = "team-option";
+      option.textContent = name;
+      option.onclick = () => {
+        teamInput.value = name;
+        teamDropdown.classList.remove("open");
+        recruitingForm.submit();
+      };
+      teamDropdown.appendChild(option);
+    });
+
+    teamDropdown.classList.add("open");
+  }
+
+  teamInput.addEventListener("input", () => renderTeamDropdown(teamInput.value));
+  teamInput.addEventListener("focus", () => renderTeamDropdown(teamInput.value));
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".team-picker-wrap")) {
+      teamDropdown.classList.remove("open");
+    }
+  });
+
+  // --- Plotly Choropleth Map ---
   const locations = Object.keys(stateCounts);
   const values = Object.values(stateCounts);
 
@@ -207,6 +288,7 @@
 
   Plotly.newPlot("usMap", data, layout, { responsive: true, displayModeBar: false });
 
+  // --- State Dropdown & Recruit Table ---
   const dropdown = document.getElementById("stateDropdown");
   const titleEl = document.getElementById("stateTitle");
   const tbody = document.getElementById("recruitTableBody");
