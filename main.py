@@ -1221,7 +1221,9 @@ def transfer_portal(
 _recruiting_cache = {}  # key: (year, team_lower) -> (timestamp, data)
 RECRUIT_CACHE_TTL = 1800  # 30 minutes
 
-# Full state name -> 2-letter code (in case the API returns a full name)
+_teams_cache = {"timestamp": 0, "teams": []}
+TEAMS_CACHE_TTL = 86400  # 24 hours
+
 US_STATES = {
     "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
     "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
@@ -1237,6 +1239,27 @@ US_STATES = {
     "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
     "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
 }
+
+def get_fbs_teams(api_key: str) -> list[str]:
+    now = time.time()
+    if _teams_cache["teams"] and (now - _teams_cache["timestamp"]) < TEAMS_CACHE_TTL:
+        return _teams_cache["teams"]
+
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    try:
+        resp = httpx.get(
+            "https://api.collegefootballdata.com/teams/fbs",
+            headers=headers,
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        teams = sorted({t["school"] for t in resp.json() if t.get("school")})
+        _teams_cache["teams"] = teams
+        _teams_cache["timestamp"] = now
+        return teams
+    except Exception as e:
+        print(f"CFBD Teams API error: {e}")
+        return _teams_cache["teams"]
 
 @app.get("/recruiting-maps")
 def recruiting_maps(
@@ -1267,10 +1290,9 @@ def recruiting_maps(
 
     recruits = _recruiting_cache[cache_key][1]
 
-    # Group strictly by stateProvince
+    # Group strictly by stateProvince (HighSchool recruits only, no transfers)
     by_state = {}
     for r in recruits:
-        # Keep only recruits committed to this school (HighSchool recruits only)
         if r.get("recruitType") and r.get("recruitType") != "HighSchool":
             continue
         state = (r.get("stateProvince") or "").strip().upper()
@@ -1285,12 +1307,13 @@ def recruiting_maps(
             "school": r.get("school") or "",
         })
 
-    # Sort each state's recruits by rating (highest first)
+    # Sort each state's recruits by stars then rating (highest first)
     for st in by_state:
         by_state[st].sort(key=lambda x: (x["stars"], x["rating"]), reverse=True)
 
     state_counts = {st: len(lst) for st, lst in by_state.items()}
     sorted_states = sorted(state_counts.items(), key=lambda x: (-x[1], x[0]))
+    available_teams = get_fbs_teams(api_key)
 
     return templates.TemplateResponse(
         request=request,
@@ -1300,6 +1323,7 @@ def recruiting_maps(
             "is_admin": is_admin(user),
             "team": team,
             "year": year,
+            "available_teams": available_teams,
             "total_recruits": sum(state_counts.values()),
             "state_count": len(state_counts),
             "state_counts": state_counts,
