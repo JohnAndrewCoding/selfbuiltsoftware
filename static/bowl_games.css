@@ -343,3 +343,9 @@ nav {
   gap: 10px;
   flex-wrap: nowrap;
 }
+header img, .navbar .logo {
+  height: 45px !important;
+  max-height: 45px !important;
+  width: auto !important;
+  object-fit: contain;
+}
