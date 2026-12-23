@@ -1218,3 +1218,93 @@ def transfer_portal(
             "filtered_count": len(filtered),
         },
     )
+    _recruiting_cache = {}  # key: (year, team_lower) -> (timestamp, data)
+RECRUIT_CACHE_TTL = 1800  # 30 minutes
+
+# Full state name -> 2-letter code (in case the API returns a full name)
+US_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
+    "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
+    "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho",
+    "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
+    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
+    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
+    "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+    "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah",
+    "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
+    "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
+}
+
+@app.get("/recruiting-maps")
+def recruiting_maps(
+    request: Request,
+    team: str = Query(default="Georgia"),
+    year: int = 2026,
+):
+    user = get_current_user(request)
+    api_key = os.getenv("CFBD_API_KEY", "")
+    cache_key = (year, team.strip().lower())
+    now = time.time()
+
+    if cache_key not in _recruiting_cache or (now - _recruiting_cache[cache_key][0]) > RECRUIT_CACHE_TTL:
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        url = "https://api.collegefootballdata.com/recruiting/players"
+        try:
+            resp = httpx.get(
+                url,
+                headers=headers,
+                params={"year": year, "team": team.strip()},
+                timeout=15.0,
+            )
+            resp.raise_for_status()
+            _recruiting_cache[cache_key] = (now, resp.json())
+        except Exception as e:
+            print(f"CFBD Recruiting API error: {e}")
+            _recruiting_cache[cache_key] = (now, [])
+
+    recruits = _recruiting_cache[cache_key][1]
+
+    # Group strictly by stateProvince
+    by_state = {}
+    for r in recruits:
+        # Keep only recruits committed to this school (HighSchool recruits only)
+        if r.get("recruitType") and r.get("recruitType") != "HighSchool":
+            continue
+        state = (r.get("stateProvince") or "").strip().upper()
+        if state not in US_STATES:
+            continue
+        by_state.setdefault(state, []).append({
+            "name": r.get("name") or "Unknown",
+            "position": r.get("position") or "—",
+            "stars": r.get("stars") or 0,
+            "rating": r.get("rating") or 0,
+            "city": r.get("city") or "",
+            "school": r.get("school") or "",
+        })
+
+    # Sort each state's recruits by rating (highest first)
+    for st in by_state:
+        by_state[st].sort(key=lambda x: (x["stars"], x["rating"]), reverse=True)
+
+    state_counts = {st: len(lst) for st, lst in by_state.items()}
+    sorted_states = sorted(state_counts.items(), key=lambda x: (-x[1], x[0]))
+
+    return templates.TemplateResponse(
+        request=request,
+        name="cfb/recruiting_maps.html",
+        context={
+            "user": user,
+            "is_admin": is_admin(user),
+            "team": team,
+            "year": year,
+            "total_recruits": sum(state_counts.values()),
+            "state_count": len(state_counts),
+            "state_counts": state_counts,
+            "by_state": by_state,
+            "sorted_states": sorted_states,
+            "us_states": US_STATES,
+        },
+    )
