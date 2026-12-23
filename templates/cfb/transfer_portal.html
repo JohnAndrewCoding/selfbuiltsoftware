@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Transfer Portal Tracker | Self-Built Software</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    .portal-wrap { max-width: 1180px; margin: 32px auto; padding: 0 24px 60px; }
+    .portal-header { margin-bottom: 24px; }
+    .portal-header h1 { margin: 0 0 6px; font-size: 1.9rem; }
+    .portal-header p { margin: 0; color: #94a3b8; }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .stat-card {
+      background: #162033;
+      border: 1px solid #26334d;
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .stat-card .label { font-size: 0.78rem; text-transform: uppercase; color: #94a3b8; letter-spacing: 0.04em; }
+    .stat-card .value { font-size: 1.65rem; font-weight: 700; margin-top: 4px; color: #f8fafc; }
+
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      background: #131c2e;
+      border: 1px solid #26334d;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 20px;
+    }
+    .filter-bar input, .filter-bar select {
+      background: #0b1120;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      padding: 9px 14px;
+      border-radius: 999px;
+      font-size: 0.9rem;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      background: #162033;
+      border: 1px solid #26334d;
+      border-radius: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 13px 16px; border-bottom: 1px solid #26334d; font-size: 0.9rem; }
+    th { background: #0f172a; color: #94a3b8; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    tr:hover td { background: rgba(79, 124, 255, 0.06); }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .badge-committed { background: rgba(34, 197, 94, 0.15); color: #4ade80; }
+    .badge-open { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
+  </style>
+</head>
+<body>
+<nav>
+  <a href="/" class="logo-link">
+    <img src="/static/logo.jpeg" alt="Self Built Software Logo" class="site-logo">
+  </a>
+  <div class="nav-links">
+    <a href="/" class="picks-btn">Home</a>
+    <a href="/transfer-portal" class="picks-btn">Transfer Portal</a>
+    <a href="/recruiting-maps" class="picks-btn">Recruiting Maps</a>
+    <a href="/teams" class="picks-btn">Team History</a>
+    {% if user %}
+      <a href="/bowl-games" class="picks-btn">Pick Bowl Games</a>
+      <a href="/2026-picks" class="picks-btn">2026 Picks</a>
+      <a href="/account" class="picks-btn">{{ user.site_email }}</a>
+      {% if is_admin %}<a href="/admin" class="picks-btn">Admin</a>{% endif %}
+      <form action="/logout" method="post" style="display:inline;">
+        <button type="submit" class="picks-btn">Sign Out</button>
+      </form>
+    {% else %}
+      <a href="/login" class="picks-btn">Sign In</a>
+      <a href="/signup" class="picks-btn">Sign Up</a>
+    {% endif %}
+  </div>
+</nav>
+
+<main class="portal-wrap">
+  <div class="portal-header">
+    <h1>{{ year }} Transfer Portal Tracker</h1>
+    <p>Filter players entering the portal, commitments, positions, and team movement.</p>
+  </div>
+
+  <div class="stats-row">
+    <div class="stat-card">
+      <div class="label">Total Entries</div>
+      <div class="value">{{ total_players }}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Committed</div>
+      <div class="value">{{ committed_count }}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Uncommitted</div>
+      <div class="value">{{ uncommitted_count }}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Showing</div>
+      <div class="value">{{ filtered_count }}</div>
+    </div>
+  </div>
+
+  <form class="filter-bar" method="get" action="/transfer-portal">
+    <input type="text" name="team" value="{{ team }}" placeholder="Filter by team...">
+    <select name="position">
+      <option value="">All Positions</option>
+      {% for pos in ['QB','RB','WR','TE','OT','IOL','EDGE','DL','LB','CB','S','K','P'] %}
+        <option value="{{ pos }}" {% if position == pos %}selected{% endif %}>{{ pos }}</option>
+      {% endfor %}
+    </select>
+    <select name="status">
+      <option value="all" {% if status == 'all' %}selected{% endif %}>All Statuses</option>
+      <option value="committed" {% if status == 'committed' %}selected{% endif %}>Committed</option>
+      <option value="uncommitted" {% if status == 'uncommitted' %}selected{% endif %}>Available / Uncommitted</option>
+    </select>
+    <select name="year">
+      {% for y in [2026, 2025, 2024, 2023] %}
+        <option value="{{ y }}" {% if year == y %}selected{% endif %}>{{ y }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="picks-btn">Filter</button>
+  </form>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Player</th>
+          <th>Pos</th>
+          <th>From</th>
+          <th>To</th>
+          <th>Status</th>
+          <th>Stars / Rating</th>
+          <th>Eligibility</th>
+          <th>Date</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in players %}
+          <tr>
+            <td><strong>{{ p.firstName }} {{ p.lastName }}</strong></td>
+            <td>{{ p.position or "—" }}</td>
+            <td>{{ p.origin or "—" }}</td>
+            <td>{{ p.destination or "—" }}</td>
+            <td>
+              {% if p.destination %}
+                <span class="badge badge-committed">Committed</span>
+              {% else %}
+                <span class="badge badge-open">In Portal</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if p.stars %}{{ p.stars }}★{% else %}—{% endif %}
+              {% if p.rating %}<span style="color:#94a3b8;"> ({{ p.rating }})</span>{% endif %}
+            </td>
+            <td>{{ p.eligibility or "—" }}</td>
+            <td style="color:#94a3b8;">{{ (p.transferDate or "")[:10] or "—" }}</td>
+          </tr>
+        {% else %}
+          <tr>
+            <td colspan="8" style="text-align:center; color:#94a3b8; padding:28px;">
+              No players found matching your filters.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</main>
+</body>
+</html>
