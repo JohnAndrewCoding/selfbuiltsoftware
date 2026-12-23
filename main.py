@@ -10,7 +10,10 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
+import os
+import time
+import httpx
+from fastapi import Query
 import bcrypt
 import psycopg2
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -1083,3 +1086,82 @@ async def admin_update_bowl_pick(request: Request):
       "espn_game_id": game_id,
       "chosen_team": chosen_team,
   })
+
+# Simple in-memory cache so you don't hit the API on every page load
+_portal_cache = {"timestamp": 0, "year": None, "data": []}
+CACHE_TTL = 600  # 10 minutes
+
+@app.get("/transfer-portal")
+def transfer_portal(
+    request: Request,
+    year: int = 2026,
+    team: str = Query(default=""),
+    position: str = Query(default=""),
+    status: str = Query(default="all"),  # all, committed, uncommitted
+):
+    user = get_current_user(request)  # use your existing user helper
+    api_key = os.getenv("CFBD_API_KEY", "")
+
+    now = time.time()
+    if (
+        _portal_cache["year"] != year
+        or (now - _portal_cache["timestamp"]) > CACHE_TTL
+    ):
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        url = f"https://api.collegefootballdata.com/player/portal?year={year}"
+        try:
+            resp = httpx.get(url, headers=headers, timeout=15.0)
+            resp.raise_for_status()
+            _portal_cache["data"] = resp.json()
+            _portal_cache["year"] = year
+            _portal_cache["timestamp"] = now
+        except Exception as e:
+            print(f"CFBD Portal API error: {e}")
+
+    players = _portal_cache["data"]
+
+    # Summary stats (before search/position filtering)
+    total_players = len(players)
+    committed_count = sum(1 for p in players if p.get("destination"))
+    uncommitted_count = total_players - committed_count
+
+    # Apply filters
+    filtered = []
+    team_q = team.strip().lower()
+    pos_q = position.strip().upper()
+
+    for p in players:
+        origin = (p.get("origin") or "").lower()
+        dest = (p.get("destination") or "").lower()
+
+        if team_q and team_q not in origin and team_q not in dest:
+            continue
+        if pos_q and (p.get("position") or "").upper() != pos_q:
+            continue
+        if status == "committed" and not p.get("destination"):
+            continue
+        if status == "uncommitted" and p.get("destination"):
+            continue
+
+        filtered.append(p)
+
+    # Sort newest first by transferDate
+    filtered.sort(key=lambda x: x.get("transferDate") or "", reverse=True)
+
+    return templates.TemplateResponse(
+        request=request,
+        name="cfb/transfer_portal.html",
+        context={
+            "user": user,
+            "is_admin": is_admin(user),
+            "year": year,
+            "team": team,
+            "position": position,
+            "status": status,
+            "players": filtered[:250],  # cap at 250 rows so the page stays snappy
+            "total_players": total_players,
+            "committed_count": committed_count,
+            "uncommitted_count": uncommitted_count,
+            "filtered_count": len(filtered),
+        },
+    )
