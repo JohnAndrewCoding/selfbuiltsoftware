@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ team }} Recruiting Map | Self-Built Software</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    .map-wrap { max-width: 1200px; margin: 32px auto; padding: 0 24px 60px; }
+    .map-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .map-header h1 { margin: 0 0 6px; font-size: 1.9rem; }
+    .map-header p { margin: 0; color: #94a3b8; }
+
+    .search-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: #131c2e;
+      border: 1px solid #26334d;
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-bottom: 20px;
+    }
+    .search-bar input, .search-bar select {
+      background: #0b1120;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      padding: 9px 14px;
+      border-radius: 999px;
+      font-size: 0.9rem;
+      outline: none;
+    }
+
+    .map-card {
+      background: #162033;
+      border: 1px solid #26334d;
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 24px;
+    }
+    #usMap { width: 100%; height: 480px; }
+
+    .state-panel {
+      background: #162033;
+      border: 1px solid #26334d;
+      border-radius: 16px;
+      padding: 20px 24px;
+    }
+    .state-panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .state-panel select {
+      background: #0b1120;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      padding: 9px 14px;
+      border-radius: 999px;
+      font-size: 0.9rem;
+    }
+
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 12px 14px; border-bottom: 1px solid #26334d; font-size: 0.9rem; }
+    th { background: #0f172a; color: #94a3b8; font-size: 0.78rem; text-transform: uppercase; }
+    tr:hover td { background: rgba(79, 124, 255, 0.06); }
+  </style>
+</head>
+<body>
+<nav>
+  <a href="/" class="logo-link">
+    <img src="/static/logo.jpeg" alt="Self Built Software Logo" class="site-logo">
+  </a>
+  <div class="nav-links">
+    <a href="/" class="picks-btn">Home</a>
+    <a href="/transfer-portal" class="picks-btn">Transfer Portal</a>
+    <a href="/recruiting-maps" class="picks-btn">Recruiting Maps</a>
+    <a href="/teams" class="picks-btn">Team History</a>
+    {% if user %}
+      <a href="/bowl-games" class="picks-btn">Pick Bowl Games</a>
+      <a href="/2026-picks" class="picks-btn">2026 Picks</a>
+      <a href="/account" class="picks-btn">{{ user.site_email }}</a>
+      {% if is_admin %}<a href="/admin" class="picks-btn">Admin</a>{% endif %}
+      <form action="/logout" method="post" style="display:inline;">
+        <button type="submit" class="picks-btn">Sign Out</button>
+      </form>
+    {% else %}
+      <a href="/login" class="picks-btn">Sign In</a>
+      <a href="/signup" class="picks-btn">Sign Up</a>
+    {% endif %}
+  </div>
+</nav>
+
+<main class="map-wrap">
+  <div class="map-header">
+    <div>
+      <h1>{{ team }} — {{ year }} Recruiting Map</h1>
+      <p>{{ total_recruits }} high school recruits from {{ state_count }} states (recruits only, no transfers).</p>
+    </div>
+  </div>
+
+  <form class="search-bar" method="get" action="/recruiting-maps">
+    <input type="text" name="team" value="{{ team }}" placeholder="Enter team (e.g. Georgia, Texas)...">
+    <select name="year">
+      {% for y in [2027, 2026, 2025, 2024, 2023] %}
+        <option value="{{ y }}" {% if year == y %}selected{% endif %}>{{ y }} Class</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="picks-btn">Load Map</button>
+  </form>
+
+  <!-- Interactive Choropleth Map -->
+  <div class="map-card">
+    <div id="usMap"></div>
+  </div>
+
+  <!-- Dropdown showing exact recruits by state -->
+  <div class="state-panel">
+    <div class="state-panel-header">
+      <h2 style="margin:0; font-size:1.25rem;" id="stateTitle">Select a State</h2>
+      <select id="stateDropdown">
+        <option value="">-- Choose a state ({{ state_count }}) --</option>
+        {% for st, count in sorted_states %}
+          <option value="{{ st }}">{{ us_states[st] }} ({{ count }} recruit{{ 's' if count != 1 else '' }})</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Recruit</th>
+          <th>Pos</th>
+          <th>Stars</th>
+          <th>Rating</th>
+          <th>Hometown</th>
+          <th>High School</th>
+        </tr>
+      </thead>
+      <tbody id="recruitTableBody">
+        <tr>
+          <td colspan="6" style="text-align:center; color:#94a3b8; padding:24px;">
+            Click any highlighted state on the map or pick one from the dropdown above.
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+  const stateCounts = {{ state_counts | tojson }};
+  const byState = {{ by_state | tojson }};
+  const usStates = {{ us_states | tojson }};
+
+  const locations = Object.keys(stateCounts);
+  const values = Object.values(stateCounts);
+
+  const data = [{
+    type: "choropleth",
+    locationmode: "USA-states",
+    locations: locations,
+    z: values,
+    text: locations.map(st => `${usStates[st]}: ${stateCounts[st]} recruit${stateCounts[st] !== 1 ? "s" : ""}`),
+    hoverinfo: "text",
+    colorscale: [
+      [0, "#1e3a8a"],
+      [0.35, "#2563eb"],
+      [0.7, "#3b82f6"],
+      [1, "#93c5fd"]
+    ],
+    reversescale: true,
+    colorbar: {
+      title: "Recruits",
+      tickfont: { color: "#cbd5e1" },
+      titlefont: { color: "#cbd5e1" }
+    },
+    marker: {
+      line: { color: "#0f172a", width: 1.5 }
+    }
+  }];
+
+  const layout = {
+    geo: {
+      scope: "usa",
+      bgcolor: "rgba(0,0,0,0)",
+      lakecolor: "#0b1120",
+      landcolor: "#1e293b",
+      subunitcolor: "#0f172a",
+      showlakes: true
+    },
+    paper_bgcolor: "rgba(0,0,0,0)",
+    plot_bgcolor: "rgba(0,0,0,0)",
+    margin: { t: 10, b: 10, l: 10, r: 10 }
+  };
+
+  Plotly.newPlot("usMap", data, layout, { responsive: true, displayModeBar: false });
+
+  const dropdown = document.getElementById("stateDropdown");
+  const titleEl = document.getElementById("stateTitle");
+  const tbody = document.getElementById("recruitTableBody");
+
+  function renderState(st) {
+    if (!st || !byState[st]) {
+      titleEl.textContent = "Select a State";
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#94a3b8; padding:24px;">Click any highlighted state on the map or pick one from the dropdown above.</td></tr>`;
+      return;
+    }
+
+    dropdown.value = st;
+    const list = byState[st];
+    titleEl.textContent = `${usStates[st]} — ${list.length} Recruit${list.length !== 1 ? "s" : ""}`;
+
+    tbody.innerHTML = list.map(r => `
+      <tr>
+        <td><strong>${r.name}</strong></td>
+        <td>${r.position}</td>
+        <td>${r.stars ? r.stars + "★" : "—"}</td>
+        <td>${r.rating ? r.rating : "—"}</td>
+        <td>${r.city || "—"}</td>
+        <td style="color:#94a3b8;">${r.school || "—"}</td>
+      </tr>
+    `).join("");
+  }
+
+  dropdown.addEventListener("change", (e) => renderState(e.target.value));
+
+  document.getElementById("usMap").on("plotly_click", (eventData) => {
+    if (eventData.points && eventData.points[0]) {
+      renderState(eventData.points[0].location);
+    }
+  });
+</script>
+</body>
+</html>
