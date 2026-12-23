@@ -1094,12 +1094,15 @@ CACHE_TTL = 600  # 10 minutes
 @app.get("/transfer-portal")
 def transfer_portal(
     request: Request,
-    year: int = 2026,
-    team: str = Query(default=""),
+    year: int = 2027,  # defaults to the current 2027 cycle
+    player: str = Query(default=""),
+    teams: str = Query(default=""),  # comma-separated EXACT team names, e.g. "Texas,Georgia"
     position: str = Query(default=""),
-    status: str = Query(default="all"),  # all, committed, uncommitted
+    status: str = Query(default="all"),
+    sort: str = Query(default="date"),
+    order: str = Query(default="desc"),
 ):
-    user = get_current_user(request)  # use your existing user helper
+    user = get_current_user(request)
     api_key = os.getenv("CFBD_API_KEY", "")
 
     now = time.time()
@@ -1118,23 +1121,47 @@ def transfer_portal(
         except Exception as e:
             print(f"CFBD Portal API error: {e}")
 
-    players = _portal_cache["data"]
+    raw_players = _portal_cache["data"]
 
-    # Summary stats (before search/position filtering)
+    # Keep only the current 2027 portal cycle (ignore anything older than fall 2026)
+    cutoff_date = "2026-08-01" if year == 2027 else ""
+    players = [
+        p for p in raw_players
+        if not cutoff_date or (p.get("transferDate") or "")[:10] >= cutoff_date
+    ]
+
+    # Collect unique, exact team names for the autocomplete dropdown
+    team_set = set()
+    for p in players:
+        if p.get("origin"):
+            team_set.add(p["origin"].strip())
+        if p.get("destination"):
+            team_set.add(p["destination"].strip())
+    available_teams = sorted(team_set)
+
+    # Summary stats for this portal season
     total_players = len(players)
     committed_count = sum(1 for p in players if p.get("destination"))
     uncommitted_count = total_players - committed_count
 
-    # Apply filters
+    # Parse exact selected teams
+    selected_teams = [t.strip() for t in teams.split(",") if t.strip()]
+    selected_teams_lower = {t.lower() for t in selected_teams}
+
+    # Filter players
     filtered = []
-    team_q = team.strip().lower()
+    player_q = player.strip().lower()
     pos_q = position.strip().upper()
 
     for p in players:
-        origin = (p.get("origin") or "").lower()
-        dest = (p.get("destination") or "").lower()
+        full_name = f"{p.get('firstName', '')} {p.get('lastName', '')}".strip().lower()
+        origin = (p.get("origin") or "").strip().lower()
+        dest = (p.get("destination") or "").strip().lower()
 
-        if team_q and team_q not in origin and team_q not in dest:
+        if player_q and player_q not in full_name:
+            continue
+        # EXACT team match (Texas only matches "texas", not "texas a&m")
+        if selected_teams_lower and origin not in selected_teams_lower and dest not in selected_teams_lower:
             continue
         if pos_q and (p.get("position") or "").upper() != pos_q:
             continue
@@ -1145,8 +1172,29 @@ def transfer_portal(
 
         filtered.append(p)
 
-    # Sort newest first by transferDate
-    filtered.sort(key=lambda x: x.get("transferDate") or "", reverse=True)
+    # Sortable columns
+    reverse = order == "desc"
+
+    def sort_key(p):
+        if sort == "player":
+            return f"{p.get('lastName', '')} {p.get('firstName', '')}".lower()
+        if sort == "position":
+            return (p.get("position") or "").lower()
+        if sort == "origin":
+            return (p.get("origin") or "").lower()
+        if sort == "destination":
+            return (p.get("destination") or "").lower()
+        if sort == "status":
+            return 1 if p.get("destination") else 0
+        if sort == "rating":
+            return float(p.get("rating") or 0)
+        if sort == "stars":
+            return int(p.get("stars") or 0)
+        if sort == "eligibility":
+            return (p.get("eligibility") or "").lower()
+        return p.get("transferDate") or ""
+
+    filtered.sort(key=sort_key, reverse=reverse)
 
     return templates.TemplateResponse(
         request=request,
@@ -1155,10 +1203,15 @@ def transfer_portal(
             "user": user,
             "is_admin": is_admin(user),
             "year": year,
-            "team": team,
+            "player": player,
+            "teams": teams,
+            "selected_teams": selected_teams,
+            "available_teams": available_teams,
             "position": position,
             "status": status,
-            "players": filtered[:250],  # cap at 250 rows so the page stays snappy
+            "sort": sort,
+            "order": order,
+            "players": filtered[:300],
             "total_players": total_players,
             "committed_count": committed_count,
             "uncommitted_count": uncommitted_count,
