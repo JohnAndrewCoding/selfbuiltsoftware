@@ -2,8 +2,149 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Self-Built Software | CFB Hub</title>
   <link rel="stylesheet" href="/static/style.css">
+  <style>
+    /* Homepage Dashboard Layout (extends your existing style.css) */
+    .hub-wrapper {
+      max-width: 1120px;
+      margin: 40px auto;
+      padding: 0 24px 60px;
+    }
+
+    .hub-hero {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+      background: linear-gradient(135deg, #162033 0%, #0f172a 100%);
+      border: 1px solid #26334d;
+      border-radius: 16px;
+      padding: 28px 32px;
+      margin-bottom: 32px;
+    }
+    .hub-hero h1 {
+      margin: 0 0 6px;
+      font-size: 1.85rem;
+    }
+    .hub-hero p {
+      margin: 0;
+      color: #94a3b8;
+      font-size: 0.95rem;
+    }
+
+    .team-search {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+      max-width: 360px;
+    }
+    .team-search input {
+      flex: 1;
+      padding: 11px 16px;
+      border-radius: 999px;
+      border: 1px solid #334155;
+      background: #0b1120;
+      color: #f8fafc;
+      font-size: 0.9rem;
+      outline: none;
+    }
+    .team-search input:focus {
+      border-color: #4f7cff;
+    }
+
+    .hub-section-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #94a3b8;
+      margin: 0 0 14px;
+    }
+
+    .hub-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 20px;
+      margin-bottom: 32px;
+    }
+
+    .hub-card {
+      background: #162033;
+      border: 1px solid #26334d;
+      border-radius: 16px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .hub-card:hover {
+      transform: translateY(-3px);
+      border-color: #4f7cff;
+    }
+    .hub-tag {
+      display: inline-block;
+      width: fit-content;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #38bdf8;
+      background: rgba(56, 189, 248, 0.12);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    .hub-card h2 {
+      margin: 0 0 10px;
+      font-size: 1.3rem;
+      color: #f8fafc;
+    }
+    .hub-card p {
+      margin: 0 0 20px;
+      color: #94a3b8;
+      font-size: 0.92rem;
+      line-height: 1.5;
+    }
+    .hub-card .picks-btn {
+      text-align: center;
+      text-decoration: none;
+      display: inline-block;
+    }
+
+    .hub-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 20px;
+    }
+    .hub-compact-card {
+      background: #131c2e;
+      border: 1px solid #26334d;
+      border-radius: 14px;
+      padding: 20px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+    .hub-compact-card h3 {
+      margin: 0 0 4px;
+      font-size: 1.1rem;
+      color: #f8fafc;
+    }
+    .hub-compact-card p {
+      margin: 0;
+      color: #94a3b8;
+      font-size: 0.85rem;
+    }
+    .hub-compact-card .picks-btn {
+      white-space: nowrap;
+      text-decoration: none;
+    }
+  </style>
 </head>
 <body>
 <nav>
@@ -13,6 +154,9 @@
 
   <div class="nav-links">
     <a href="/" class="picks-btn">Home</a>
+    <a href="/transfer-portal" class="picks-btn">Transfer Portal</a>
+    <a href="/recruiting-maps" class="picks-btn">Recruiting Maps</a>
+    <a href="/teams" class="picks-btn">Team History</a>
     {% if user %}
       <a href="/bowl-games" class="picks-btn">Pick Bowl Games</a>
       <a href="/2026-picks" class="picks-btn">2026 Picks</a>
@@ -20,7 +164,7 @@
       {% if is_admin %}
         <a href="/admin" class="picks-btn">Admin</a>
       {% endif %}
-      <form action="/logout" method="post">
+      <form action="/logout" method="post" style="display:inline;">
         <button type="submit" class="picks-btn">Sign Out</button>
       </form>
     {% else %}
@@ -29,16 +173,82 @@
     {% endif %}
   </div>
 </nav>
-  <div class="container">
+
+<main class="hub-wrapper">
+  <!-- Hero / Greeting -->
+  <section class="hub-hero">
+    <div>
+      {% if user %}
+        <h1>Welcome back, {{ user.username }}!</h1>
+        <p>Signed in as <strong>{{ user.site_email }}</strong> — explore trackers, maps, history, and your picks below.</p>
+      {% else %}
+        <h1>College Football Hub</h1>
+        <p>Create an account with zero personal emails required — we generate your <strong>@selfbuiltsoftware.com</strong> sign-in handle automatically.</p>
+      {% endif %}
+    </div>
+
     {% if user %}
-      <h1>Welcome, {{ user.username }}!</h1>
-      <p>Your site account is <strong>{{ user.site_email }}</strong>.</p>
-      <p class="hint">COMING SOON BIG THINGS!!!!!!!!!!!</p>
+      <form class="team-search" action="/teams" method="get">
+        <input type="text" name="q" placeholder="Search a team (e.g. Georgia)...">
+        <button type="submit" class="picks-btn">Go</button>
+      </form>
     {% else %}
-      <h1>College Football Hub</h1>
-      <p>Create an account with zero personal emails required — we generate your <strong>@selfbuiltsoftware.com</strong> sign-in handle automatically.</p>
-      <p><a href="/signup" style="color:#38bdf8;">Create an account →</a></p>
+      <a href="/signup" class="picks-btn" style="text-decoration:none;">Create an Account →</a>
     {% endif %}
-  </div>
+  </section>
+
+  <!-- Core Data & Trackers (Visible to everyone or move inside {% if user %} if you want them gated) -->
+  <h2 class="hub-section-title">Explore Data & Trackers</h2>
+  <section class="hub-grid">
+    <div class="hub-card">
+      <div>
+        <span class="hub-tag">Live Tracker</span>
+        <h2>Transfer Portal</h2>
+        <p>Track portal entries, commitments, departures, and team-by-team net gains across college football.</p>
+      </div>
+      <a href="/transfer-portal" class="picks-btn">Open Portal Tracker →</a>
+    </div>
+
+    <div class="hub-card">
+      <div>
+        <span class="hub-tag">Interactive Maps</span>
+        <h2>Recruiting Maps</h2>
+        <p>Explore state-by-state recruiting pipelines and see exactly where every team pulls its talent from.</p>
+      </div>
+      <a href="/recruiting-maps" class="picks-btn">View Recruiting Maps →</a>
+    </div>
+
+    <div class="hub-card">
+      <div>
+        <span class="hub-tag">Archives</span>
+        <h2>Team History</h2>
+        <p>Browse historical pages for every team with every season, record, bowl game, and coaching era in one place.</p>
+      </div>
+      <a href="/teams" class="picks-btn">Browse Team History →</a>
+    </div>
+  </section>
+
+  <!-- User Picks Section -->
+  {% if user %}
+    <h2 class="hub-section-title">Your Picks</h2>
+    <section class="hub-grid-2">
+      <div class="hub-compact-card">
+        <div>
+          <h3>Pick Bowl Games</h3>
+          <p>Submit or update your bowl season picks before kickoff.</p>
+        </div>
+        <a href="/bowl-games" class="picks-btn">Go to Bowls →</a>
+      </div>
+
+      <div class="hub-compact-card">
+        <div>
+          <h3>2026 Picks</h3>
+          <p>Track your 2026 season picks, standings, and results.</p>
+        </div>
+        <a href="/2026-picks" class="picks-btn">View 2026 Picks →</a>
+      </div>
+    </section>
+  {% endif %}
+</main>
 </body>
 </html>
