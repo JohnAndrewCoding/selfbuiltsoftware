@@ -320,3 +320,26 @@
   color: #fde047;
   border: 1px solid rgba(250, 204, 21, 0.4);
 }
+/* Keep logo and nav on one row, vertically centered */
+header, .navbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 24px;
+  gap: 16px;
+}
+
+/* Shrink the logo proportionally */
+header img, .navbar .logo {
+  height: 50px; /* Try 45px–60px to taste */
+  width: auto;
+  display: block;
+}
+
+/* Keep nav buttons on a single line */
+nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
